@@ -14,9 +14,10 @@
 
 ## Demo
 
-[![Watch the Phaenna v1.4 Demo](https://github.com/abdullah-binmadhi/Phaenna/releases/download/media/phaenna-preview.png)](https://github.com/abdullah-binmadhi/Phaenna/releases/download/media/phaenna-demo.mp4)
 
-> Click the preview above to watch the full **v1.4 HD Demo Video** ([direct MP4 link](https://github.com/abdullah-binmadhi/Phaenna/releases/download/media/phaenna-demo.mp4)).
+
+https://github.com/user-attachments/assets/5bd339eb-e127-4a01-97a5-e6269d898e5f
+
 
 ---
 

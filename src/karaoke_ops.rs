@@ -433,6 +433,13 @@ pub async fn handle_karaoke_hit(
             state.music.karaoke.show_compact_setlist = !state.music.karaoke.show_compact_setlist;
             state.kitty_flush_needed = true;
         }
+        KaraokeHit::CycleLyricSize => {
+            state.music.karaoke.lyric_size = state.music.karaoke.lyric_size.next();
+            state.show_toast(format!(
+                "Karaoke Lyric Size: {}",
+                state.music.karaoke.lyric_size.label()
+            ));
+        }
         KaraokeHit::CyclePlaylistNext => {
             if state.music.karaoke.playlists.len() > 1 {
                 let pos = state
@@ -967,9 +974,27 @@ pub async fn handle_karaoke_key(
             let idx = (d as usize) - ('1' as usize);
             state.active_category = idx.min(state.categories.len() - 1);
         }
-        KeyCode::Char('m') => handle_karaoke_hit(KaraokeHit::ToggleMode, state, pool, tx, client).await,
-        KeyCode::Char('f') => handle_karaoke_hit(KaraokeHit::ToggleFocus, state, pool, tx, client).await,
-        KeyCode::Char('F') => handle_karaoke_hit(KaraokeHit::ToggleFullscreen, state, pool, tx, client).await,
+        KeyCode::Char('f') | KeyCode::Char('F') => {
+            handle_karaoke_hit(KaraokeHit::ToggleFullscreen, state, pool, tx, client).await;
+        }
+        KeyCode::Char('z') | KeyCode::Char('Z') => {
+            handle_karaoke_hit(KaraokeHit::CycleLyricSize, state, pool, tx, client).await;
+        }
+        KeyCode::Left => {
+            let next = match state.music.karaoke.selected_control {
+                None => Some(3),
+                Some(0) => Some(3),
+                Some(i) => Some(i - 1),
+            };
+            state.music.karaoke.selected_control = next;
+        }
+        KeyCode::Right => {
+            let next = match state.music.karaoke.selected_control {
+                None => Some(0),
+                Some(i) => Some((i + 1) % 4),
+            };
+            state.music.karaoke.selected_control = next;
+        }
         KeyCode::Char('v') => handle_karaoke_hit(KaraokeHit::CycleVocalMode, state, pool, tx, client).await,
         KeyCode::Char('w') => handle_karaoke_hit(KaraokeHit::SweepSpeedDelta(-10), state, pool, tx, client).await,
         KeyCode::Char('W') => handle_karaoke_hit(KaraokeHit::SweepSpeedDelta(10), state, pool, tx, client).await,
@@ -1023,9 +1048,11 @@ pub async fn handle_karaoke_key(
         KeyCode::Char('p') => handle_karaoke_hit(KaraokeHit::CyclePlaylistNext, state, pool, tx, client).await,
         KeyCode::Char('n') => handle_karaoke_hit(KaraokeHit::StartNewPlaylist, state, pool, tx, client).await,
         KeyCode::Up | KeyCode::Char('k') => {
+            state.music.karaoke.selected_control = None;
             state.music.karaoke.cursor = state.music.karaoke.cursor.saturating_sub(1);
         }
         KeyCode::Down | KeyCode::Char('j') => {
+            state.music.karaoke.selected_control = None;
             if !state.music.karaoke.items.is_empty() {
                 state.music.karaoke.cursor =
                     (state.music.karaoke.cursor + 1).min(state.music.karaoke.items.len() - 1);
@@ -1039,6 +1066,14 @@ pub async fn handle_karaoke_key(
         KeyCode::Enter => {
             if state.music.karaoke.tap_sync_active {
                 handle_karaoke_hit(KaraokeHit::CommitTapSync, state, pool, tx, client).await;
+            } else if let Some(ctrl) = state.music.karaoke.selected_control {
+                match ctrl {
+                    0 => handle_karaoke_hit(KaraokeHit::CycleVocalMode, state, pool, tx, client).await,
+                    1 => handle_karaoke_hit(KaraokeHit::CycleLyricSize, state, pool, tx, client).await,
+                    2 => handle_karaoke_hit(KaraokeHit::SweepSpeedDelta(10), state, pool, tx, client).await,
+                    3 => handle_karaoke_hit(KaraokeHit::OffsetDelta(100), state, pool, tx, client).await,
+                    _ => {}
+                }
             } else if let Some(idx) = current_selected_karaoke_idx(state) {
                 play_karaoke_entry_at(idx, state, pool, tx, client).await;
             }
@@ -1084,14 +1119,6 @@ pub async fn handle_karaoke_key(
                 .and_then(|aid| state.music.karaoke.items.iter().position(|e| e.id == aid))
                 .unwrap_or(0);
             play_karaoke_entry_at(cur.saturating_sub(1), state, pool, tx, client).await;
-        }
-        KeyCode::Right => {
-            if state.has_live_ipc() {
-                state.send_player_cmd(PlayerCommand::SeekRelative(5.0));
-            }
-        }
-        KeyCode::Left if state.has_live_ipc() => {
-            state.send_player_cmd(PlayerCommand::SeekRelative(-5.0));
         }
         _ => {}
     }

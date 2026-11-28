@@ -228,6 +228,11 @@ fn push_stage_pill(
 ) {
     let (y, max_x) = bounds;
     let (fg, bg) = style_colors;
+    let ink = if fg == Color::Black && bg != Color::Reset {
+        bg
+    } else {
+        fg
+    };
     let w = label.chars().count() as u16;
     if *cursor_x + w > max_x {
         return;
@@ -236,10 +241,70 @@ fn push_stage_pill(
     spans.push(Span::styled(
         label.to_string(),
         Style::default()
-            .fg(fg)
-            .bg(bg)
+            .fg(ink)
+            .bg(Color::Reset)
             .add_modifier(Modifier::BOLD),
     ));
+    spans.push(Span::raw(" "));
+    *cursor_x += w + 1;
+}
+
+/// Renders a zero-jitter transparent Ink & Frame button that displays crisp square brackets
+/// `[label]` when hovered with the mouse or selected via keyboard, and ` label ` when idle.
+#[allow(clippy::too_many_arguments)]
+fn push_bracket_btn(
+    hits: &mut Vec<(Rect, KaraokeHit)>,
+    spans: &mut Vec<Span<'static>>,
+    cursor_x: &mut u16,
+    bounds: (u16, u16),
+    label: &str,
+    hit: KaraokeHit,
+    fg: Color,
+    highlighted: bool,
+    highlight_col: Color,
+) {
+    let (y, max_x) = bounds;
+    let rendered = if highlighted {
+        format!("[{label}]")
+    } else {
+        format!(" {label} ")
+    };
+    let w = rendered.chars().count() as u16;
+    if *cursor_x + w > max_x {
+        return;
+    }
+    hits.push((Rect::new(*cursor_x, y, w, 1), hit));
+    if highlighted {
+        spans.push(Span::styled(
+            "[",
+            Style::default()
+                .fg(highlight_col)
+                .bg(Color::Reset)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            label.to_string(),
+            Style::default()
+                .fg(highlight_col)
+                .bg(Color::Reset)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            "]",
+            Style::default()
+                .fg(highlight_col)
+                .bg(Color::Reset)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        spans.push(Span::styled(
+            rendered,
+            Style::default()
+                .fg(fg)
+                .bg(Color::Reset)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     spans.push(Span::raw(" "));
     *cursor_x += w + 1;
 }
@@ -302,40 +367,23 @@ fn render_karaoke_stage(
     // 1. Top Stage Header Bar
     let top = parts[0];
     let compact_hdr = top.width < 68;
-    let mode_lbl = match (compact_hdr, state.music.karaoke.mode) {
-        (true, KaraokeMode::Practice) => " [Practice] ",
-        (true, KaraokeMode::Party) => " [Party] ",
-        (false, KaraokeMode::Practice) => " [Mode: Practice] ",
-        (false, KaraokeMode::Party) => " [Mode: Party] ",
-    };
-    let focus_lbl = if state.music.karaoke.stage_focus {
-        " [Split] "
-    } else if compact_hdr {
-        " [Focus] "
-    } else {
-        " [Focus (f)] "
-    };
+    let size_lbl = format!("Size: {}", state.music.karaoke.lyric_size.label());
     let full_lbl = if is_full {
-        " [Exit Full (F)] "
+        "Exit Full (F)"
     } else if compact_hdr {
-        " [Full] "
+        "Full"
     } else {
-        " [Full (F)] "
+        "Fullscreen (F)"
     };
-    let setlist_lbl = if is_full { " [Queue] " } else { " [Setlist] " };
-    let mode_w = mode_lbl.chars().count() as u16;
-    let full_w = full_lbl.chars().count() as u16;
-    let focus_w = if is_full {
-        0
-    } else {
-        focus_lbl.chars().count() as u16 + 1
-    };
+    let setlist_lbl = "Queue (Tab)";
+    let size_w = size_lbl.chars().count() as u16 + 3;
+    let full_w = full_lbl.chars().count() as u16 + 3;
     let set_w = if dims.compact_only_one_pane {
-        setlist_lbl.chars().count() as u16 + 1
+        setlist_lbl.chars().count() as u16 + 3
     } else {
         0
     };
-    let right_total = mode_w + 1 + full_w + focus_w + set_w;
+    let right_total = size_w + full_w + set_w;
     let left_w = top.width.saturating_sub(right_total + 1) as usize;
     let pl_name = state
         .music
@@ -360,20 +408,12 @@ fn render_karaoke_stage(
             })
             .or_else(|| entry.map(|e| format!("{} — {}", e.title, e.artist)))
             .unwrap_or_else(|| pl_name.to_string());
-        let mic_tag = entry
-            .and_then(|e| e.singer_name.as_deref())
-            .map(|s| format!(" · Mic:{s}"))
-            .unwrap_or_default();
-        let swp_tag = if state.music.karaoke.sweep_speed_pct != 100 {
-            format!(" · Swp:{:.1}x", state.music.karaoke.sweep_speed_pct as f64 / 100.0)
-        } else {
-            String::new()
-        };
-        format!("◈ FULL KARAOKE · {track_tag}{mic_tag}{swp_tag}")
+        format!("◈ KARAOKE · {track_tag}")
     } else {
         format!("◈ KARAOKE · {pl_name}")
     };
 
+    let hovered = state.music.karaoke.hovered_hit;
     let title_str = truncate_str(&left_header_text, left_w.max(8));
     let mut top_spans = vec![Span::styled(
         format!("{title_str:<w$}", w = left_w.max(8)),
@@ -383,53 +423,39 @@ fn render_karaoke_stage(
     )];
     let mut rx = top.x + top.width.saturating_sub(right_total);
     top_spans.push(Span::raw(" "));
-    let mode_col = if state.music.karaoke.mode == KaraokeMode::Party {
-        Color::Rgb(245, 190, 75)
-    } else {
-        theme.accent
-    };
-    push_stage_pill(
+    push_bracket_btn(
         &mut state.music.karaoke.hitboxes,
         &mut top_spans,
         &mut rx,
         (top.y, top.x + top.width),
-        mode_lbl,
-        KaraokeHit::ToggleMode,
-        (Color::Black, mode_col),
+        &size_lbl,
+        KaraokeHit::CycleLyricSize,
+        theme.secondary,
+        hovered == Some(KaraokeHit::CycleLyricSize),
+        spotify_green,
     );
-    if !is_full {
-        push_stage_pill(
-            &mut state.music.karaoke.hitboxes,
-            &mut top_spans,
-            &mut rx,
-            (top.y, top.x + top.width),
-            focus_lbl,
-            KaraokeHit::ToggleFocus,
-            (Color::White, Color::Rgb(46, 52, 68)),
-        );
-    }
-    push_stage_pill(
+    push_bracket_btn(
         &mut state.music.karaoke.hitboxes,
         &mut top_spans,
         &mut rx,
         (top.y, top.x + top.width),
         full_lbl,
         KaraokeHit::ToggleFullscreen,
-        if is_full {
-            (Color::Black, Color::Rgb(245, 190, 75))
-        } else {
-            (Color::Black, theme.accent)
-        },
+        if is_full { Color::Rgb(245, 190, 75) } else { theme.accent },
+        hovered == Some(KaraokeHit::ToggleFullscreen),
+        spotify_green,
     );
     if dims.compact_only_one_pane {
-        push_stage_pill(
+        push_bracket_btn(
             &mut state.music.karaoke.hitboxes,
             &mut top_spans,
             &mut rx,
             (top.y, top.x + top.width),
             setlist_lbl,
             KaraokeHit::ToggleCompactSetlist,
-            (Color::Black, spotify_green),
+            spotify_green,
+            hovered == Some(KaraokeHit::ToggleCompactSetlist),
+            spotify_green,
         );
     }
     frame.render_widget(Paragraph::new(Line::from(top_spans)), top);
@@ -909,7 +935,7 @@ fn render_karaoke_theatre(
             (0, 0.0)
         };
 
-        let spotlight_cushion = view_h >= 14 && is_active && !in_post_interlude && !state.music.karaoke.tap_sync_active;
+        let spotlight_cushion = view_h >= 12 && is_active && !in_post_interlude && !state.music.karaoke.tap_sync_active;
         if spotlight_cushion {
             rows.push(StageVisualRow {
                 spans: Vec::new(),
@@ -918,86 +944,118 @@ fn render_karaoke_theatre(
             });
         }
 
-        for (ci, (cs, _ce, chunk)) in chunks.into_iter().enumerate() {
-            let mut spans = Vec::new();
-            let focus_line = is_active && !in_post_interlude;
-            if focus_line && ci == 0 {
-                spans.push(Span::styled(
-                    "▸ ",
-                    Style::default()
-                        .fg(spotify_green)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
+        let big_scale = match state.music.karaoke.lyric_size {
+            crate::state::KaraokeLyricSize::Normal => 0,
+            crate::state::KaraokeLyricSize::Large => 1,
+            crate::state::KaraokeLyricSize::Jumbo => 2,
+        };
+        let use_big_active = is_active
+            && !in_post_interlude
+            && !state.music.karaoke.tap_sync_active
+            && big_scale > 0
+            && body.width >= 36
+            && view_h >= 10;
 
-            if state.music.karaoke.tap_sync_active {
-                let col = if is_active {
-                    Color::Rgb(255, 210, 90)
-                } else if is_past {
-                    spotify_green
-                } else {
-                    Color::Rgb(190, 200, 215)
-                };
-                let mut st = Style::default().fg(col);
-                if is_active {
-                    st = st.add_modifier(Modifier::BOLD);
-                }
-                spans.push(Span::styled(chunk, st));
-            } else if is_active {
-                let (sung, tip, unsung) =
-                    karaoke_chunk_parts(&chunk, cs, total_chars, sung_chars);
-                if !sung.is_empty() {
+        if use_big_active {
+            let big_max_w = body.width.saturating_sub(2) as usize;
+            let big_lines = crate::ui::big_text::render_big_karaoke_lines(
+                &line.text,
+                sweep_frac,
+                big_scale,
+                big_max_w,
+                spotify_green,
+                Color::Rgb(220, 228, 240),
+            );
+            let mid_idx = big_lines.len() / 2;
+            for (bi, bl) in big_lines.into_iter().enumerate() {
+                rows.push(StageVisualRow {
+                    spans: bl.spans,
+                    seek_ms: line.start_ms,
+                    is_focus: bi == mid_idx,
+                });
+            }
+        } else {
+            for (ci, (cs, _ce, chunk)) in chunks.into_iter().enumerate() {
+                let mut spans = Vec::new();
+                let focus_line = is_active && !in_post_interlude;
+                if focus_line && ci == 0 {
                     spans.push(Span::styled(
-                        sung,
+                        "▸ ",
                         Style::default()
                             .fg(spotify_green)
                             .add_modifier(Modifier::BOLD),
                     ));
                 }
-                if !tip.is_empty() {
+
+                if state.music.karaoke.tap_sync_active {
+                    let col = if is_active {
+                        Color::Rgb(255, 210, 90)
+                    } else if is_past {
+                        spotify_green
+                    } else {
+                        Color::Rgb(190, 200, 215)
+                    };
+                    let mut st = Style::default().fg(col);
+                    if is_active {
+                        st = st.add_modifier(Modifier::BOLD);
+                    }
+                    spans.push(Span::styled(chunk, st));
+                } else if is_active {
+                    let (sung, tip, unsung) =
+                        karaoke_chunk_parts(&chunk, cs, total_chars, sung_chars);
+                    if !sung.is_empty() {
+                        spans.push(Span::styled(
+                            sung,
+                            Style::default()
+                                .fg(spotify_green)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                    if !tip.is_empty() {
+                        spans.push(Span::styled(
+                            tip,
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                        ));
+                    }
+                    if !unsung.is_empty() {
+                        spans.push(Span::styled(
+                            unsung,
+                            Style::default()
+                                .fg(Color::Rgb(215, 222, 235))
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                } else if is_past {
+                    spans.push(Span::styled(chunk, Style::default().fg(theme.text_dim)));
+                } else if is_next {
                     spans.push(Span::styled(
-                        tip,
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                        chunk,
+                        Style::default().fg(Color::Rgb(205, 214, 226)),
+                    ));
+                } else {
+                    spans.push(Span::styled(
+                        chunk,
+                        Style::default().fg(Color::Rgb(115, 125, 140)),
                     ));
                 }
-                if !unsung.is_empty() {
+
+                if focus_line && ci == 0 {
                     spans.push(Span::styled(
-                        unsung,
+                        " ◂",
                         Style::default()
-                            .fg(Color::Rgb(215, 222, 235))
+                            .fg(spotify_green)
                             .add_modifier(Modifier::BOLD),
                     ));
                 }
-            } else if is_past {
-                spans.push(Span::styled(chunk, Style::default().fg(theme.text_dim)));
-            } else if is_next {
-                spans.push(Span::styled(
-                    chunk,
-                    Style::default().fg(Color::Rgb(205, 214, 226)),
-                ));
-            } else {
-                spans.push(Span::styled(
-                    chunk,
-                    Style::default().fg(Color::Rgb(115, 125, 140)),
-                ));
-            }
 
-            if focus_line && ci == 0 {
-                spans.push(Span::styled(
-                    " ◂",
-                    Style::default()
-                        .fg(spotify_green)
-                        .add_modifier(Modifier::BOLD),
-                ));
+                rows.push(StageVisualRow {
+                    spans,
+                    seek_ms: line.start_ms,
+                    is_focus: focus_line && ci == 0,
+                });
             }
-
-            rows.push(StageVisualRow {
-                spans,
-                seek_ms: line.start_ms,
-                is_focus: focus_line && ci == 0,
-            });
         }
 
         if spotlight_cushion && lyrics.is_timed && body.width >= 20 {
@@ -1112,9 +1170,11 @@ fn render_karaoke_stage_footer(
     }
 
     let is_full = state.music.karaoke.fullscreen;
+    let hovered = state.music.karaoke.hovered_hit;
+    let sel_ctrl = state.music.karaoke.selected_control;
     let mut row_idx = 0u16;
 
-    // In Fullscreen mode, reserve top footer row for compact transport + clickable Seek Bar
+    // In Fullscreen mode, top footer row = transparent transport + clickable seek bar
     if is_full && area.height >= 3 {
         let tr_row = Rect::new(area.x, area.y, area.width, 1);
         let cur_playing = state.music.current_track().is_some();
@@ -1125,24 +1185,24 @@ fn render_karaoke_stage_footer(
         };
         let mut bx = tr_row.x;
         let max_x = tr_row.x + tr_row.width;
-        let dark_pill = Color::Rgb(42, 48, 62);
         let mut t_spans = Vec::new();
-        for (lbl, mhit, fg, bg) in [
-            (" |< ", MusicHit::PrevTrack, Color::White, dark_pill),
-            (play_lbl, MusicHit::TogglePlayPause, Color::Black, Color::White),
-            (" >| ", MusicHit::NextTrack, Color::White, dark_pill),
+        for (lbl, mhit, fg) in [
+            ("|<", MusicHit::PrevTrack, theme.text_dim),
+            (play_lbl.trim(), MusicHit::TogglePlayPause, spotify_green),
+            (">|", MusicHit::NextTrack, theme.text_dim),
         ] {
-            let w = lbl.chars().count() as u16;
+            let txt = format!("[{lbl}]");
+            let w = txt.chars().count() as u16;
             if bx + w <= max_x {
                 state
                     .music
                     .hitboxes
                     .push((Rect::new(bx, tr_row.y, w, 1), mhit));
                 t_spans.push(Span::styled(
-                    lbl,
+                    txt,
                     Style::default()
                         .fg(fg)
-                        .bg(bg)
+                        .bg(Color::Reset)
                         .add_modifier(Modifier::BOLD),
                 ));
                 t_spans.push(Span::raw(" "));
@@ -1189,346 +1249,145 @@ fn render_karaoke_stage_footer(
         row_idx += 1;
     }
 
+    // Simplified 4-Control Row: Vocals, Size, Sweep, Sync — zero colored backgrounds,
+    // crisp `[ ... ]` square brackets on hovered or selected buttons!
     let r0 = Rect::new(area.x, area.y + row_idx, area.width, 1);
     let mut spans = Vec::new();
     let mut bx = r0.x;
     let max_x = r0.x + r0.width;
-    let dark_pill = Color::Rgb(42, 48, 62);
+
+    // 1. Vocals
+    let v_lbl = format!("Vocals: {}", state.music.karaoke.vocal_mode.label());
+    let v_fg = if state.music.karaoke.vocal_mode == crate::state::KaraokeVocalMode::Original {
+        theme.text
+    } else {
+        spotify_green
+    };
+    push_bracket_btn(
+        &mut state.music.karaoke.hitboxes,
+        &mut spans,
+        &mut bx,
+        (r0.y, max_x),
+        &v_lbl,
+        KaraokeHit::CycleVocalMode,
+        v_fg,
+        hovered == Some(KaraokeHit::CycleVocalMode) || sel_ctrl == Some(0),
+        spotify_green,
+    );
+
+    // 2. Lyric Size (1x / 2x / 3x)
+    let sz_lbl = format!("Size: {}", state.music.karaoke.lyric_size.label());
+    push_bracket_btn(
+        &mut state.music.karaoke.hitboxes,
+        &mut spans,
+        &mut bx,
+        (r0.y, max_x),
+        &sz_lbl,
+        KaraokeHit::CycleLyricSize,
+        theme.secondary,
+        hovered == Some(KaraokeHit::CycleLyricSize) || sel_ctrl == Some(1),
+        spotify_green,
+    );
+
+    // 3. Sweep Speed (- 1.0x +)
+    let swp_val = format!("{:.1}x", state.music.karaoke.sweep_speed_pct as f64 / 100.0);
     let swp_col = if state.music.karaoke.sweep_speed_pct != 100 {
         spotify_green
     } else {
         theme.accent
     };
-    let swp_lbl = format!(
-        "{:.1}x",
-        state.music.karaoke.sweep_speed_pct as f64 / 100.0
+    push_bracket_btn(
+        &mut state.music.karaoke.hitboxes,
+        &mut spans,
+        &mut bx,
+        (r0.y, max_x),
+        "Swp-",
+        KaraokeHit::SweepSpeedDelta(-10),
+        theme.text_dim,
+        hovered == Some(KaraokeHit::SweepSpeedDelta(-10)) || sel_ctrl == Some(2),
+        spotify_green,
+    );
+    push_bracket_btn(
+        &mut state.music.karaoke.hitboxes,
+        &mut spans,
+        &mut bx,
+        (r0.y, max_x),
+        &swp_val,
+        KaraokeHit::ResetSweepSpeed,
+        swp_col,
+        hovered == Some(KaraokeHit::ResetSweepSpeed) || sel_ctrl == Some(2),
+        spotify_green,
+    );
+    push_bracket_btn(
+        &mut state.music.karaoke.hitboxes,
+        &mut spans,
+        &mut bx,
+        (r0.y, max_x),
+        "+",
+        KaraokeHit::SweepSpeedDelta(10),
+        theme.text_dim,
+        hovered == Some(KaraokeHit::SweepSpeedDelta(10)) || sel_ctrl == Some(2),
+        spotify_green,
     );
 
-    match state.music.karaoke.mode {
-        KaraokeMode::Practice => {
-            let v_lbl = format!(" [Voc: {}] ", state.music.karaoke.vocal_mode.label());
-            let v_bg = if state.music.karaoke.vocal_mode == crate::state::KaraokeVocalMode::Original {
-                dark_pill
-            } else {
-                spotify_green
-            };
-            let v_fg = if state.music.karaoke.vocal_mode == crate::state::KaraokeVocalMode::Original {
-                Color::White
-            } else {
-                Color::Black
-            };
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                &v_lbl,
-                KaraokeHit::CycleVocalMode,
-                (v_fg, v_bg),
-            );
-
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                " Swp- ",
-                KaraokeHit::SweepSpeedDelta(-10),
-                (Color::White, dark_pill),
-            );
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                &swp_lbl,
-                KaraokeHit::ResetSweepSpeed,
-                (swp_col, Color::Reset),
-            );
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                "+ ",
-                KaraokeHit::SweepSpeedDelta(10),
-                (Color::White, dark_pill),
-            );
-
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                " Key- ",
-                KaraokeHit::PitchDelta(-1),
-                (Color::White, dark_pill),
-            );
-            let k_val = format!("{:+}st ", state.music.karaoke.pitch_semitones);
-            let k_w = k_val.chars().count() as u16;
-            if bx + k_w <= max_x {
-                spans.push(Span::styled(
-                    k_val,
-                    Style::default()
-                        .fg(if state.music.karaoke.pitch_semitones != 0 {
-                            spotify_green
-                        } else {
-                            theme.text_dim
-                        })
-                        .add_modifier(Modifier::BOLD),
-                ));
-                bx += k_w;
-            }
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                "+ ",
-                KaraokeHit::PitchDelta(1),
-                (Color::White, dark_pill),
-            );
-
-            let spd_lbl = format!(" {:.2}x ", state.music.karaoke.speed_pct as f64 / 100.0);
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                &spd_lbl,
-                KaraokeHit::SpeedDelta(-5),
-                (theme.accent, dark_pill),
-            );
-
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                " Sync- ",
-                KaraokeHit::OffsetDelta(-100),
-                (Color::White, dark_pill),
-            );
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                "+ ",
-                KaraokeHit::OffsetDelta(100),
-                (Color::White, dark_pill),
-            );
-
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                if state.music.karaoke.loop_start_ms.is_some() {
-                    " [A*] "
-                } else {
-                    " [A] "
-                },
-                KaraokeHit::SetLoopA,
-                (
-                    Color::Black,
-                    if state.music.karaoke.loop_start_ms.is_some() {
-                        spotify_green
-                    } else {
-                        theme.accent
-                    },
-                ),
-            );
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                if state.music.karaoke.loop_end_ms.is_some() {
-                    " [B*] "
-                } else {
-                    " [B] "
-                },
-                KaraokeHit::SetLoopB,
-                (
-                    Color::Black,
-                    if state.music.karaoke.loop_end_ms.is_some() {
-                        spotify_green
-                    } else {
-                        theme.accent
-                    },
-                ),
-            );
-            if state.music.karaoke.loop_start_ms.is_some()
-                || state.music.karaoke.loop_end_ms.is_some()
-            {
-                push_stage_pill(
-                    &mut state.music.karaoke.hitboxes,
-                    &mut spans,
-                    &mut bx,
-                    (r0.y, max_x),
-                    " [Clr] ",
-                    KaraokeHit::ClearLoop,
-                    (Color::White, Color::Rgb(75, 48, 55)),
-                );
-            }
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                if state.music.karaoke.tap_sync_active {
-                    " [Tap ON] "
-                } else {
-                    " [Tap-Sync] "
-                },
-                KaraokeHit::ToggleTapSync,
-                (
-                    Color::Black,
-                    if state.music.karaoke.tap_sync_active {
-                        Color::Rgb(255, 200, 90)
-                    } else {
-                        Color::Rgb(165, 180, 210)
-                    },
-                ),
-            );
-        }
-        KaraokeMode::Party => {
-            let v_lbl = format!(" [Vocal: {}] ", state.music.karaoke.vocal_mode.label());
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                &v_lbl,
-                KaraokeHit::CycleVocalMode,
-                (Color::Black, spotify_green),
-            );
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                " Swp- ",
-                KaraokeHit::SweepSpeedDelta(-10),
-                (Color::White, dark_pill),
-            );
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                &swp_lbl,
-                KaraokeHit::ResetSweepSpeed,
-                (swp_col, Color::Reset),
-            );
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                "+ ",
-                KaraokeHit::SweepSpeedDelta(10),
-                (Color::White, dark_pill),
-            );
-            let k_lbl = format!(" Key {:+}st ", state.music.karaoke.pitch_semitones);
-            push_stage_pill(
-                &mut state.music.karaoke.hitboxes,
-                &mut spans,
-                &mut bx,
-                (r0.y, max_x),
-                &k_lbl,
-                KaraokeHit::PitchDelta(1),
-                (Color::White, dark_pill),
-            );
-
-            let next_str = next_karaoke_index(&state.music.karaoke)
-                .and_then(|ni| state.music.karaoke.items.get(ni))
-                .map(|e| {
-                    let singer = e
-                        .singer_name
-                        .as_deref()
-                        .map(|s| format!(" · Mic:{s}"))
-                        .unwrap_or_default();
-                    format!("Up Next: {} — {}{singer}", e.title, e.artist)
-                })
-                .unwrap_or_else(|| "Party Host Ready · Queue songs with [K] or [/]".to_string());
-            let rem_w = max_x.saturating_sub(bx) as usize;
-            if rem_w >= 8 {
-                spans.push(Span::styled(
-                    truncate_words_clean(&next_str, rem_w),
-                    Style::default().fg(theme.text_dim),
-                ));
-            }
-        }
+    // 4. Sync Offset (- 0ms +)
+    let sync_val = format!("{:+}ms", state.music.karaoke.lyric_offset_ms);
+    let sync_col = if state.music.karaoke.lyric_offset_ms != 0 {
+        spotify_green
+    } else {
+        theme.text_dim
+    };
+    push_bracket_btn(
+        &mut state.music.karaoke.hitboxes,
+        &mut spans,
+        &mut bx,
+        (r0.y, max_x),
+        "Sync-",
+        KaraokeHit::OffsetDelta(-100),
+        theme.text_dim,
+        hovered == Some(KaraokeHit::OffsetDelta(-100)) || sel_ctrl == Some(3),
+        spotify_green,
+    );
+    let sv_w = sync_val.chars().count() as u16;
+    if bx + sv_w + 1 <= max_x {
+        spans.push(Span::styled(
+            format!("{sync_val} "),
+            Style::default().fg(sync_col).add_modifier(Modifier::BOLD),
+        ));
+        bx += sv_w + 1;
     }
+    push_bracket_btn(
+        &mut state.music.karaoke.hitboxes,
+        &mut spans,
+        &mut bx,
+        (r0.y, max_x),
+        "+",
+        KaraokeHit::OffsetDelta(100),
+        theme.text_dim,
+        hovered == Some(KaraokeHit::OffsetDelta(100)) || sel_ctrl == Some(3),
+        spotify_green,
+    );
+
     frame.render_widget(Paragraph::new(Line::from(spans)), r0);
     row_idx += 1;
 
-    // Always-visible Keybind Reminder Bar at the bottom!
+    // Clean, always-visible Karaoke Keybind Reminder Bar at the bottom
     if row_idx < area.height {
         let r_hint = Rect::new(area.x, area.y + row_idx, area.width, 1);
-        let hint = match (is_full, state.music.karaoke.mode) {
-            (true, KaraokeMode::Practice) => fit_joined_parts(
-                &[
-                    "[F/Esc] Exit Fullscreen",
-                    "[w/W] Word Sweep Speed",
-                    "[+/-] Key",
-                    "[[ / ]] Sync Offset",
-                    "[v] Vocal Cut",
-                    "[9/0] Tempo",
-                    "[a/b/x] Loop",
-                    "[t] Tap-Sync",
-                    "[Tab] Queue",
-                    "[Space] Play/Pause",
-                ],
-                " · ",
-                r_hint.width as usize,
-            ),
-            (true, KaraokeMode::Party) => fit_joined_parts(
-                &[
-                    "[F/Esc] Exit Fullscreen",
-                    "[w/W] Word Sweep Speed",
-                    "[+/-] Key",
-                    "[v] Vocal Cut",
-                    "[Tab] Queue",
-                    "[>] Next (5s Handoff)",
-                    "[m] Practice Mode",
-                    "[Space] Play/Pause",
-                ],
-                " · ",
-                r_hint.width as usize,
-            ),
-            (false, KaraokeMode::Practice) => fit_joined_parts(
-                &[
-                    "[F] Fullscreen",
-                    "[w/W] Sweep",
-                    "[+/-] Key",
-                    "[9/0] Speed",
-                    "[[ / ]] Sync",
-                    "[v] Vocal",
-                    "[a/b/x] Loop",
-                    "[t] Tap-Sync",
-                    "[f] Focus",
-                    "[m] Party",
-                ],
-                " · ",
-                r_hint.width as usize,
-            ),
-            (false, KaraokeMode::Party) => fit_joined_parts(
-                &[
-                    "[F] Fullscreen",
-                    "[w/W] Sweep",
-                    "[Space] Play/Pause",
-                    "[>] Next (5s Handoff)",
-                    "[/] Add Song",
-                    "[m] Practice",
-                    "[f] Focus",
-                ],
-                " · ",
-                r_hint.width as usize,
-            ),
-        };
+        let hint = fit_joined_parts(
+            &[
+                "[Space] Play",
+                "[z] Size",
+                "[w/W] Sweep",
+                "[[ / ]] Sync",
+                "[v] Vocals",
+                if is_full { "[F/Esc] Exit Full" } else { "[F] Fullscreen" },
+                "[Tab] Queue",
+                "[←/→] Controls",
+            ],
+            " · ",
+            r_hint.width as usize,
+        );
         frame.render_widget(
             Paragraph::new(hint).style(Style::default().fg(theme.text_dim)),
             r_hint,
@@ -1536,6 +1395,7 @@ fn render_karaoke_stage_footer(
     }
 }
 
+#[allow(dead_code)]
 fn next_karaoke_index(k: &crate::state::KaraokeStageState) -> Option<usize> {
     if k.items.is_empty() {
         return None;
@@ -1716,8 +1576,9 @@ fn render_karaoke_setlist(
         ])
         .split(inner);
 
-    // 1. Playlist Switcher Row
+    // 1. Playlist Switcher Row (clean transparent Ink & Frame buttons)
     let pl_row = chunks[0];
+    let hovered = state.music.karaoke.hovered_hit;
     let cur_pl_name = state
         .music
         .karaoke
@@ -1727,61 +1588,49 @@ fn render_karaoke_setlist(
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Stage Queue".to_string());
     let has_multi_pl = state.music.karaoke.playlists.len() > 1;
-    let compact_set_hdr = pl_row.width < 36;
-    let new_lbl = if compact_set_hdr { " [+] " } else { " [+New] " };
-    let save_lbl = if compact_set_hdr { " [Sv] " } else { " [SaveQ] " };
-    let del_lbl = if compact_set_hdr { " [x] " } else { " [Del] " };
-    let btn_reserve = (new_lbl.chars().count()
-        + save_lbl.chars().count()
-        + 2
-        + if has_multi_pl {
-            del_lbl.chars().count() + 1
-        } else {
-            0
-        }) as u16;
+    let new_lbl = "+New";
+    let del_lbl = "Del";
+    let btn_reserve = (new_lbl.len() + 3 + if has_multi_pl { del_lbl.len() + 3 } else { 0 }) as u16;
     let pl_pill = format!(
-        " ▾ {} ",
-        truncate_str(&cur_pl_name, pl_row.width.saturating_sub(btn_reserve + 3) as usize)
+        "▾ {}",
+        truncate_str(&cur_pl_name, pl_row.width.saturating_sub(btn_reserve + 5) as usize)
     );
     let mut p_spans = Vec::new();
     let mut bx = pl_row.x;
     let max_x = pl_row.x + pl_row.width;
-    push_stage_pill(
+    push_bracket_btn(
         &mut state.music.karaoke.hitboxes,
         &mut p_spans,
         &mut bx,
         (pl_row.y, max_x),
         &pl_pill,
         KaraokeHit::CyclePlaylistNext,
-        (Color::Black, spotify_green),
+        spotify_green,
+        hovered == Some(KaraokeHit::CyclePlaylistNext),
+        spotify_green,
     );
-    push_stage_pill(
+    push_bracket_btn(
         &mut state.music.karaoke.hitboxes,
         &mut p_spans,
         &mut bx,
         (pl_row.y, max_x),
         new_lbl,
         KaraokeHit::StartNewPlaylist,
-        (Color::White, Color::Rgb(46, 52, 68)),
-    );
-    push_stage_pill(
-        &mut state.music.karaoke.hitboxes,
-        &mut p_spans,
-        &mut bx,
-        (pl_row.y, max_x),
-        save_lbl,
-        KaraokeHit::SaveQueueAsPlaylist,
-        (Color::Black, theme.accent),
+        theme.accent,
+        hovered == Some(KaraokeHit::StartNewPlaylist),
+        spotify_green,
     );
     if has_multi_pl {
-        push_stage_pill(
+        push_bracket_btn(
             &mut state.music.karaoke.hitboxes,
             &mut p_spans,
             &mut bx,
             (pl_row.y, max_x),
             del_lbl,
             KaraokeHit::DeleteCurrentPlaylist,
-            (Color::Rgb(255, 130, 130), Color::Rgb(46, 52, 68)),
+            Color::Rgb(255, 130, 130),
+            hovered == Some(KaraokeHit::DeleteCurrentPlaylist),
+            Color::Rgb(255, 130, 130),
         );
     }
     frame.render_widget(Paragraph::new(Line::from(p_spans)), pl_row);
@@ -1931,7 +1780,7 @@ fn render_karaoke_setlist(
         state.music.karaoke.scroll = state.music.karaoke.scroll.min(max_scroll);
 
         let has_sb = items_len > vis_cards && list.height >= 4 && list.width >= 10;
-        let row_w = if has_sb { list.width - 1 } else { list.width };
+        let row_w = if has_sb { list.width.saturating_sub(2) } else { list.width };
 
         for (vi, (idx, entry)) in state
             .music
@@ -1962,7 +1811,7 @@ fn render_karaoke_setlist(
             } else {
                 format!("{:>2}.", idx + 1)
             };
-            let title_w = (row_w.saturating_sub(lead.chars().count() as u16 + badge_w)) as usize;
+            let title_w = (row_w.saturating_sub(3 + badge_w)) as usize;
             let title_part = truncate_words_clean(
                 &format!("{} · {}", entry.title, entry.artist),
                 title_w.max(6),
@@ -2009,40 +1858,27 @@ fn render_karaoke_setlist(
                 row1,
             );
 
-            let mic_str = entry
-                .singer_name
-                .as_deref()
-                .map(|s| format!("Mic:{s}"))
-                .unwrap_or_else(|| "Unassigned".to_string());
-            let key_str = if entry.pitch_semitones != 0 {
-                format!(" · {:+}st", entry.pitch_semitones)
-            } else {
-                String::new()
-            };
             let dur_str = entry
                 .duration_secs
-                .map(|d| format!(" · {}", format_duration_secs(d)))
-                .unwrap_or_default();
+                .map(format_duration_secs)
+                .unwrap_or_else(|| "—".to_string());
 
             let mut r2_spans = Vec::new();
             if is_sel {
-                let meta_w = (row_w.saturating_sub(21)) as usize;
-                let m_txt = truncate_str(&format!("   {mic_str}{key_str}{dur_str}"), meta_w.max(6));
+                let meta_w = (row_w.saturating_sub(11)) as usize;
+                let m_txt = truncate_str(&format!("   {dur_str}"), meta_w.max(6));
                 r2_spans.push(Span::styled(
                     format!("{m_txt:<w$}", w = meta_w.max(6)),
                     Style::default().fg(theme.text_dim),
                 ));
                 let mut bx = row2.x + meta_w.max(6) as u16;
                 let max_rx = row2.x + row_w;
-                let pill_bg = Color::Reset;
-                push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "↑", KaraokeHit::MoveItemUp(idx), (Color::White, pill_bg));
-                push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "↓", KaraokeHit::MoveItemDown(idx), (Color::White, pill_bg));
-                push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "Mic", KaraokeHit::StartSingerPrompt(idx), (Color::Black, theme.accent));
-                push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "Ver", KaraokeHit::OpenVersionPicker(idx), (Color::Black, spotify_green));
-                push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "x", KaraokeHit::RemoveItem(idx), (Color::Rgb(255, 130, 130), pill_bg));
+                push_bracket_btn(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "↑", KaraokeHit::MoveItemUp(idx), theme.text_dim, hovered == Some(KaraokeHit::MoveItemUp(idx)), spotify_green);
+                push_bracket_btn(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "↓", KaraokeHit::MoveItemDown(idx), theme.text_dim, hovered == Some(KaraokeHit::MoveItemDown(idx)), spotify_green);
+                push_bracket_btn(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "x", KaraokeHit::RemoveItem(idx), Color::Rgb(255, 130, 130), hovered == Some(KaraokeHit::RemoveItem(idx)), Color::Rgb(255, 130, 130));
             } else {
                 r2_spans.push(Span::styled(
-                    truncate_str(&format!("   {mic_str}{key_str}{dur_str}"), row_w as usize),
+                    truncate_str(&format!("   {dur_str}"), row_w as usize),
                     Style::default().fg(theme.text_dim),
                 ));
             }
@@ -2396,31 +2232,37 @@ mod tests {
         let mut st = make_karaoke_state();
         st.music.karaoke.fullscreen = true;
         st.music.karaoke.sweep_speed_pct = 130;
+        st.music.karaoke.hovered_hit = Some(KaraokeHit::CycleLyricSize);
         let backend = TestBackend::new(140, 42);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| crate::ui::home::render_home_screen(f, &mut st, None))
             .unwrap();
-        let text: String = term
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
-        assert!(text.contains("FULL KARAOKE"));
-        assert!(text.contains("Swp:1.3x"));
-        assert!(text.contains("[F/Esc] Exit Fullscreen"));
-        assert!(text.contains("[w/W] Word Sweep Speed"));
-        assert!(text.contains("Far away"));
-        // Active sweep progress beam rendered beneath active line
+        let buf = term.backend().buffer();
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("KARAOKE"));
+        assert!(text.contains("1.3x"));
+        assert!(text.contains("[Size: 2x]"));
+        assert!(text.contains("[F/Esc] Exit Full"));
+        assert!(text.contains("[w/W] Sweep"));
+        // Active line rendered in HD half-block Big Lyrics + sweep progress beam
+        assert!(text.contains('█') || text.contains('▀') || text.contains('▄'));
         assert!(text.contains("●"));
-        assert_eq!(term.backend().buffer()[(70, 20)].bg, Color::Reset);
+        // Strictly transparent Ink & Frame across entire Fullscreen Karaoke buffer
+        for cell in buf.content() {
+            assert_eq!(cell.bg, Color::Reset, "unexpected solid bg {:?} on '{}'", cell.bg, cell.symbol());
+        }
         assert!(st
             .music
             .karaoke
             .hitboxes
             .iter()
             .any(|(_, h)| *h == KaraokeHit::SweepSpeedDelta(10)));
+        assert!(st
+            .music
+            .karaoke
+            .hitboxes
+            .iter()
+            .any(|(_, h)| *h == KaraokeHit::CycleLyricSize));
         assert!(st
             .music
             .karaoke
@@ -2461,8 +2303,8 @@ mod tests {
                 .collect();
             assert!(text.contains("KARAOKE"));
             assert!(text.contains("Friday Night"));
-            assert!(text.contains("Far away"));
-            assert!(text.contains("Mic: Alex"));
+            assert!(text.contains("Size: 2x"));
+            assert!(text.contains("Vocals:"));
             assert_eq!(term.backend().buffer()[(w / 2, h / 2)].bg, Color::Reset);
             for bad in ["🔀", "📻", "💾", "⚙", "➕", "❌", "♪"] {
                 assert!(!text.contains(bad), "unexpected emoji {bad}");

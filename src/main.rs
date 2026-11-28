@@ -5355,6 +5355,30 @@ async fn handle_music_mouse_event(
     client: &reqwest::Client,
 ) -> bool {
     match mouse.kind {
+        MouseEventKind::Moved => {
+            if state.music.section == YtmSection::Karaoke {
+                let next_hover = state
+                    .music
+                    .karaoke
+                    .hitboxes
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| {
+                        r.width > 0
+                            && r.height > 0
+                            && mouse.column >= r.x
+                            && mouse.column < r.x + r.width
+                            && mouse.row >= r.y
+                            && mouse.row < r.y + r.height
+                    })
+                    .map(|(_, h)| *h);
+                if state.music.karaoke.hovered_hit != next_hover {
+                    state.music.karaoke.hovered_hit = next_hover;
+                    return true;
+                }
+            }
+            return false;
+        }
         MouseEventKind::Down(MouseButton::Left) => {
             if state.music.section == YtmSection::Karaoke {
                 if let Some((_, k_hit)) = state
@@ -9906,6 +9930,30 @@ async fn handle_mouse_event(
     let cw_deck = active_cat == Category::ContinueWatching && !state.continue_watching_grid_mode;
 
     match mouse.kind {
+        MouseEventKind::Moved => {
+            if state.music.section == YtmSection::Karaoke {
+                let next_hover = state
+                    .music
+                    .karaoke
+                    .hitboxes
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| {
+                        r.width > 0
+                            && r.height > 0
+                            && mouse.column >= r.x
+                            && mouse.column < r.x + r.width
+                            && mouse.row >= r.y
+                            && mouse.row < r.y + r.height
+                    })
+                    .map(|(_, h)| *h);
+                if state.music.karaoke.hovered_hit != next_hover {
+                    state.music.karaoke.hovered_hit = next_hover;
+                    return true;
+                }
+            }
+            return false;
+        }
         MouseEventKind::Down(MouseButton::Left) => {
             if let Some((_, hit)) = state
                 .live_playback

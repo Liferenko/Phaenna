@@ -432,13 +432,42 @@ impl KaraokeMode {
     }
 }
 
+/// Visual scale for the active singing lyric line in Karaoke Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KaraokeLyricSize {
+    Normal,
+    #[default]
+    Large,
+    Jumbo,
+}
+
+impl KaraokeLyricSize {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Large,
+            Self::Large => Self::Jumbo,
+            Self::Jumbo => Self::Normal,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "1x",
+            Self::Large => "2x",
+            Self::Jumbo => "3x",
+        }
+    }
+}
+
 /// Interactive hit targets inside the dedicated Karaoke Stage and Setlist Companion panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum KaraokeHit {
     ToggleMode,
     ToggleFocus,
     ToggleFullscreen,
     ToggleCompactSetlist,
+    CycleLyricSize,
     CyclePlaylistNext,
     DeleteCurrentPlaylist,
     StartNewPlaylist,
@@ -513,6 +542,9 @@ pub struct KaraokeStageState {
     pub speed_pct: u16,
     pub sweep_speed_pct: u16,
     pub lyric_offset_ms: i64,
+    pub lyric_size: KaraokeLyricSize,
+    pub hovered_hit: Option<KaraokeHit>,
+    pub selected_control: Option<usize>,
     pub loop_start_ms: Option<u64>,
     pub loop_end_ms: Option<u64>,
     pub inline_search_open: bool,
@@ -560,6 +592,9 @@ impl Default for KaraokeStageState {
             speed_pct: 100,
             sweep_speed_pct: 100,
             lyric_offset_ms: 0,
+            lyric_size: KaraokeLyricSize::Large,
+            hovered_hit: None,
+            selected_control: None,
             loop_start_ms: None,
             loop_end_ms: None,
             inline_search_open: false,

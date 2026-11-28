@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/5bd339eb-e127-4a01-97a5-e6269d898e5f
 
 | Feature | YouTube in a Browser | Phaenna |
 | :--- | :--- | :--- |
-| **Memory (RAM) Usage** | Heavy (~800 MB – 2.5 GB+ per session) | Featherweight (~40 – 90 MB while browsing) |
+| **Memory (RAM) Usage** | Heavy (~800 MB – 2.5 GB+ per session) | Featherweight (400 MB while browsing) |
 | **App Size** | Full browser engine (500 MB – 1 GB+) | Tiny single app (~15 MB) |
 | **Browsing Speed** | Sluggish page reloads & heavy scripts | Instant startup & snappy scrolling |
 | **Video Quality** | Often washed out or soft in browsers | Sharper, cleaner 4K playback powered by `mpv` |

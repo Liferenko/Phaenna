@@ -3132,6 +3132,46 @@ impl YouTubeWatchSession {
 
 /// Register video view & watchtime progress directly in YouTube watch history (one-shot fallback).
 #[allow(clippy::too_many_arguments)]
+/// Subscribe or unsubscribe from a YouTube channel via authenticated InnerTube API.
+pub async fn set_youtube_subscription(
+    client: &reqwest::Client,
+    session: &GoogleAccountSession,
+    channel_id: &str,
+    subscribe: bool,
+) -> Result<()> {
+    let cid = channel_id.trim();
+    if cid.is_empty() || session.sapisid().is_none() {
+        return Ok(());
+    }
+    let endpoint = if subscribe {
+        "https://www.youtube.com/youtubei/v1/subscription/subscribe"
+    } else {
+        "https://www.youtube.com/youtubei/v1/subscription/unsubscribe"
+    };
+    let payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": INNERTUBE_CLIENT_VERSION
+            }
+        },
+        "channelIds": [cid]
+    });
+    let req = client
+        .post(endpoint)
+        .timeout(std::time::Duration::from_secs(8))
+        .json(&payload);
+    let resp = apply_innertube_auth_headers(req, session).send().await?;
+    if !resp.status().is_success() {
+        return Err(AppError::Http(format!(
+            "Subscription {} HTTP {}",
+            if subscribe { "subscribe" } else { "unsubscribe" },
+            resp.status()
+        )));
+    }
+    Ok(())
+}
+
 pub async fn report_youtube_watch_progress(
     client: &reqwest::Client,
     session: Option<&GoogleAccountSession>,

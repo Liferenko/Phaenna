@@ -360,10 +360,9 @@ pub fn render_video_preview_inspector(
     if video.is_new_release(now_unix) {
         ch_spans.push(Span::styled("  ", Style::default()));
         ch_spans.push(Span::styled(
-            " NEW ",
+            "[NEW]",
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(52, 211, 153))
+                .fg(Color::Rgb(52, 211, 153))
                 .add_modifier(Modifier::BOLD),
         ));
     }

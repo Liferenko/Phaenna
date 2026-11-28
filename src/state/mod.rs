@@ -243,6 +243,28 @@ impl HelpCategory {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextMenuAction {
+    PlayNow,
+    OpenDetail,
+    ToggleContinueWatching,
+    ToggleWatchLater,
+    OpenChannel,
+    ToggleSubscribe,
+    NotInterested,
+    DontRecommendChannel,
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoContextMenuState {
+    pub video: VideoItem,
+    pub anchor_x: u16,
+    pub anchor_y: u16,
+    pub cursor: usize,
+    pub rect: Rect,
+    pub hitboxes: Vec<(Rect, ContextMenuAction)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpHit {
     SelectCategory(HelpCategory),
     OpenSettings,
@@ -1392,6 +1414,13 @@ pub struct AppState {
     pub help_category: HelpCategory,
     pub help_scroll: usize,
     pub help_max_scroll: usize,
+    pub subscribed_channel_ids: HashSet<String>,
+    pub dismissed_video_ids: HashSet<String>,
+    pub muted_channel_keys: HashSet<String>,
+    pub context_menu: Option<VideoContextMenuState>,
+    pub channel_subscribe_hitbox: Option<Rect>,
+    pub channel_list_rect: Rect,
+    pub channel_list_scroll: usize,
     pub calendar_bounds: WeekBounds,
     pub calendar_day_cursor: usize,
     pub calendar_item_cursor: usize,
@@ -1615,6 +1644,13 @@ impl AppState {
             help_category: HelpCategory::All,
             help_scroll: 0,
             help_max_scroll: 0,
+            subscribed_channel_ids: HashSet::new(),
+            dismissed_video_ids: HashSet::new(),
+            muted_channel_keys: HashSet::new(),
+            context_menu: None,
+            channel_subscribe_hitbox: None,
+            channel_list_rect: Rect::default(),
+            channel_list_scroll: 0,
             calendar_bounds: compute_week_bounds(now_unix, 0, 0),
             calendar_day_cursor: 0,
             calendar_item_cursor: 0,
@@ -1694,6 +1730,94 @@ impl AppState {
         self.update_modal_phase = Some(UpdateModalPhase::Available { info });
         self.overlay = ActiveOverlay::Update;
         self.kitty_flush_needed = true;
+    }
+
+    pub fn is_video_hidden_by_user(&self, v: &VideoItem) -> bool {
+        if self.dismissed_video_ids.contains(&v.id)
+            || self.dismissed_video_ids.contains(v.clean_id())
+        {
+            return true;
+        }
+        let id_key = crate::db::user::normalize_channel_mute_key(
+            v.channel_id.as_deref(),
+            v.display_uploader(),
+        );
+        let name_key = crate::db::user::normalize_channel_mute_key(None, v.display_uploader());
+        self.muted_channel_keys.contains(&id_key)
+            || (name_key != "name:" && self.muted_channel_keys.contains(&name_key))
+    }
+
+    pub fn is_channel_subscribed(&self, channel_id: Option<&str>, channel_name: &str) -> bool {
+        if let Some(cid) = channel_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if self.subscribed_channel_ids.contains(cid) {
+                return true;
+            }
+        }
+        let name_low = channel_name.trim().to_ascii_lowercase();
+        if !name_low.is_empty() {
+            if let Some((_, subs)) = self
+                .categories
+                .iter()
+                .find(|(c, _)| *c == Category::Subscriptions)
+            {
+                if subs.iter().any(|v| {
+                    channel_id
+                        .filter(|c| !c.is_empty())
+                        .is_some_and(|cid| v.channel_id.as_deref() == Some(cid))
+                        || v.display_uploader().to_ascii_lowercase() == name_low
+                }) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn open_video_context_menu(&mut self, video: VideoItem, anchor_x: u16, anchor_y: u16) {
+        self.context_menu = Some(VideoContextMenuState {
+            video,
+            anchor_x,
+            anchor_y,
+            cursor: 0,
+            rect: Rect::default(),
+            hitboxes: Vec::new(),
+        });
+    }
+
+    pub fn purge_hidden_videos(&mut self) {
+        let dismissed = self.dismissed_video_ids.clone();
+        let muted = self.muted_channel_keys.clone();
+        let keep = |v: &VideoItem| -> bool {
+            if dismissed.contains(&v.id) || dismissed.contains(v.clean_id()) {
+                return false;
+            }
+            let k1 = crate::db::user::normalize_channel_mute_key(
+                v.channel_id.as_deref(),
+                v.display_uploader(),
+            );
+            let k2 = crate::db::user::normalize_channel_mute_key(None, v.display_uploader());
+            !muted.contains(&k1) && (k2 == "name:" || !muted.contains(&k2))
+        };
+        for (cat, items) in &mut self.categories {
+            if *cat == Category::Music {
+                continue;
+            }
+            items.retain(keep);
+        }
+        self.shorts_suggested.retain(keep);
+        self.shorts_subscribed.retain(keep);
+        self.channel_videos.retain(keep);
+        self.sync_active_shorts_list();
+        for (i, (_, items)) in self.categories.iter().enumerate() {
+            if items.is_empty() {
+                self.category_cursors[i] = 0;
+            } else if self.category_cursors[i] >= items.len() {
+                self.category_cursors[i] = items.len() - 1;
+            }
+        }
+        if !self.channel_videos.is_empty() && self.channel_cursor >= self.channel_videos.len() {
+            self.channel_cursor = self.channel_videos.len() - 1;
+        }
     }
 
     pub fn open_post_update_welcome(&mut self, version_label: String, simple_notes: Vec<String>) {
@@ -2989,6 +3113,7 @@ pub enum DetailHit {
     WatchLater,
     Download,
     OpenChannel(VideoItem),
+    ToggleSubscribe(VideoItem),
     SelectUpNext(VideoItem),
     SelectChapter(usize),
     SortComments(CommentSort),

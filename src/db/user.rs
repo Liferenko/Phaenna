@@ -1159,6 +1159,7 @@ fn weekday_short(idx: usize) -> &'static str {
 }
 
 #[cfg(test)]
+fn _keep_test_anchor_unused() {}
 pub async fn compute_user_analytics(pool: &SqlitePool) -> Result<UserAnalytics> {
     compute_user_analytics_with_options(pool, AnalysisRange::AllTime, false, 60).await
 }
@@ -1899,6 +1900,105 @@ pub async fn get_video_vote(
     Ok(val
         .map(crate::api::innertube::VideoVote::from_db_int)
         .unwrap_or_default())
+}
+
+pub async fn set_channel_subscribed(
+    pool: &SqlitePool,
+    channel_id: &str,
+    channel_name: &str,
+    subscribed: bool,
+    updated_at: i64,
+) -> Result<()> {
+    let key = channel_id.trim();
+    if key.is_empty() {
+        return Ok(());
+    }
+    let name = if channel_name.trim().is_empty() {
+        key
+    } else {
+        channel_name.trim()
+    };
+    sqlx::query(
+        "INSERT INTO channels (id, name, is_subscribed, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET name = CASE WHEN excluded.name != '' THEN excluded.name ELSE channels.name END,
+             is_subscribed = excluded.is_subscribed,
+             updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(name)
+    .bind(if subscribed { 1i64 } else { 0i64 })
+    .bind(updated_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_subscribed_channel_ids(pool: &SqlitePool) -> Result<HashSet<String>> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT id FROM channels WHERE is_subscribed = 1")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+pub async fn dismiss_video(pool: &SqlitePool, video_id: &str, now: i64) -> Result<()> {
+    let clean = video_id.trim_start_matches("RD").trim();
+    if clean.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO dismissed_videos (video_id, dismissed_at) VALUES (?1, ?2)
+         ON CONFLICT(video_id) DO UPDATE SET dismissed_at = excluded.dismissed_at",
+    )
+    .bind(clean)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_dismissed_video_ids(pool: &SqlitePool) -> Result<HashSet<String>> {
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT video_id FROM dismissed_videos")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+pub fn normalize_channel_mute_key(channel_id: Option<&str>, channel_name: &str) -> String {
+    if let Some(cid) = channel_id.map(str::trim).filter(|s| !s.is_empty()) {
+        format!("id:{}", cid)
+    } else {
+        format!("name:{}", channel_name.trim().to_ascii_lowercase())
+    }
+}
+
+pub async fn mute_channel(
+    pool: &SqlitePool,
+    channel_id: Option<&str>,
+    channel_name: &str,
+    now: i64,
+) -> Result<String> {
+    let key = normalize_channel_mute_key(channel_id, channel_name);
+    if key == "name:" {
+        return Ok(key);
+    }
+    sqlx::query(
+        "INSERT INTO muted_channels (channel_key, channel_name, muted_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(channel_key) DO UPDATE SET channel_name = excluded.channel_name, muted_at = excluded.muted_at",
+    )
+    .bind(&key)
+    .bind(channel_name.trim())
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(key)
+}
+
+pub async fn get_muted_channel_keys(pool: &SqlitePool) -> Result<HashSet<String>> {
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT channel_key FROM muted_channels")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|(k,)| k).collect())
 }
 
 #[cfg(test)]

@@ -485,6 +485,27 @@ fn render_header_bar(
         ));
     }
 
+    let is_subbed = state.is_channel_subscribed(video.channel_id.as_deref(), video.display_uploader());
+    let sub_lbl = if is_subbed { " [Subscribed]" } else { " [Subscribe]" };
+    let sub_x = ch_x.saturating_add(uploader_w as u16);
+    let sub_w = sub_lbl.chars().count() as u16;
+    if sub_x + sub_w <= inner.x + inner.width {
+        row1_spans.push(Span::styled(
+            sub_lbl,
+            if is_subbed {
+                Style::default()
+                    .fg(pal.primary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.text_dim)
+            },
+        ));
+        state.detail_hitboxes.push((
+            Rect::new(sub_x + 1, inner.y, sub_w.saturating_sub(1), 1),
+            DetailHit::ToggleSubscribe(video.clone()),
+        ));
+    }
+
     if !meta_tail.is_empty() {
         row1_spans.push(Span::styled(
             format!("  {meta_tail}"),

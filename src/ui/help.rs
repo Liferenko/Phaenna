@@ -1,8 +1,8 @@
 //! Minimalist, Consumer-Friendly Scrollable Shortcut Guide (`?`) & Non-Blocking Toast.
 
 use crate::state::{
-    active_modal_rect, centered_rect, help_modal_rect, ActiveOverlay, AppState, HelpCategory,
-    HelpHit,
+    active_modal_rect, centered_rect, help_modal_rect, ActiveOverlay, AppState, ContextMenuAction,
+    HelpCategory, HelpHit,
 };
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -378,6 +378,121 @@ pub fn render_help_modal(frame: &mut Frame, state: &mut AppState) {
     frame.render_widget(Paragraph::new(Line::from(f_spans)), chunks[4]);
 }
 
+/// Renders the YouTube-style transparent Right-Click Context Menu anchored near the cursor.
+pub fn render_video_context_menu(frame: &mut Frame, state: &mut AppState) {
+    let Some(ref menu) = state.context_menu else {
+        return;
+    };
+    let theme = state.base_theme().clone();
+    let video = menu.video.clone();
+    let anchor_x = menu.anchor_x;
+    let anchor_y = menu.anchor_y;
+    let cursor = menu.cursor;
+
+    let in_cw = state.is_in_continue_watching(&video.id);
+    let in_wl = state.watch_later_sources.contains_key(&video.id);
+    let is_subbed = state.is_channel_subscribed(video.channel_id.as_deref(), video.display_uploader());
+
+    let items: Vec<(Option<ContextMenuAction>, String, Color)> = vec![
+        (Some(ContextMenuAction::PlayNow), "Play Now".to_string(), theme.primary),
+        (Some(ContextMenuAction::OpenDetail), "Open Video Details".to_string(), theme.text),
+        (
+            Some(ContextMenuAction::ToggleContinueWatching),
+            if in_cw { "Remove from Continue Watching".to_string() } else { "Add to Continue Watching".to_string() },
+            theme.text,
+        ),
+        (
+            Some(ContextMenuAction::ToggleWatchLater),
+            if in_wl { "Remove from Watch Later".to_string() } else { "Save to Watch Later".to_string() },
+            theme.text,
+        ),
+        (
+            Some(ContextMenuAction::OpenChannel),
+            format!("Open Channel ({})", {
+                let n = video.display_uploader();
+                if n.chars().count() > 16 { format!("{}...", n.chars().take(13).collect::<String>()) } else { n.to_string() }
+            }),
+            theme.secondary,
+        ),
+        (
+            Some(ContextMenuAction::ToggleSubscribe),
+            if is_subbed { "Subscribed ✓ (Unsubscribe)".to_string() } else { "Subscribe to Channel".to_string() },
+            if is_subbed { theme.primary } else { theme.text_dim },
+        ),
+        (None, "──────────────────────────────".to_string(), theme.divider),
+        (Some(ContextMenuAction::NotInterested), "Not interested (Remove)".to_string(), Color::Rgb(248, 113, 113)),
+        (Some(ContextMenuAction::DontRecommendChannel), "Don't recommend channel".to_string(), Color::Rgb(248, 113, 113)),
+    ];
+
+    let area = frame.area();
+    let menu_w: u16 = 36.min(area.width.saturating_sub(2).max(20));
+    let menu_h: u16 = (items.len() as u16 + 2).min(area.height.saturating_sub(2).max(5));
+    let x = if anchor_x + menu_w <= area.x + area.width {
+        anchor_x
+    } else {
+        (area.x + area.width).saturating_sub(menu_w)
+    };
+    let y = if anchor_y + menu_h <= area.y + area.height {
+        anchor_y
+    } else {
+        (area.y + area.height).saturating_sub(menu_h)
+    };
+    let rect = Rect::new(x, y, menu_w, menu_h);
+    frame.render_widget(Clear, rect);
+
+    let blk = Block::default()
+        .title(Span::styled(
+            " ACTIONS ",
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.primary));
+    let inner = blk.inner(rect);
+    frame.render_widget(blk, rect);
+
+    let mut hitboxes: Vec<(Rect, ContextMenuAction)> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut action_idx = 0usize;
+    let inner_w = inner.width as usize;
+
+    for (row_offset, (act_opt, label, base_col)) in items.into_iter().enumerate() {
+        if row_offset as u16 >= inner.height {
+            break;
+        }
+        let row_y = inner.y + row_offset as u16;
+        if let Some(act) = act_opt {
+            let selected = action_idx == cursor;
+            action_idx += 1;
+            hitboxes.push((Rect::new(inner.x, row_y, inner.width, 1), act));
+            let fit: String = label.chars().take(inner_w.saturating_sub(4)).collect();
+            if selected {
+                lines.push(Line::from(vec![
+                    Span::styled(" [", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
+                    Span::styled(fit, Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
+                    Span::styled("]", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
+                ]));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    format!("  {fit}"),
+                    Style::default().fg(base_col),
+                )));
+            }
+        } else {
+            let sep = "─".repeat(inner_w);
+            lines.push(Line::from(Span::styled(sep, Style::default().fg(theme.divider))));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    if let Some(ref mut m) = state.context_menu {
+        m.rect = rect;
+        m.hitboxes = hitboxes;
+    }
+}
+
 pub fn render_toast(frame: &mut Frame, msg: &str, state: &AppState) {
     let theme = state.base_theme();
     let area = frame.area();
@@ -628,5 +743,32 @@ mod tests {
         assert!(text.contains("Do you want to exit Phaenna?"));
         assert!(text.contains("Exit Phaenna (y)"));
         assert!(text.contains("Cancel (n)"));
+    }
+
+    #[test]
+    fn test_video_context_menu_renders_transparent_actions_and_hitboxes() {
+        let mut st = AppState::new(Config::default());
+        let vid = crate::db::cache::VideoItem {
+            id: "vid12345678".into(),
+            title: "Sample Video".into(),
+            uploader: Some("humzhRAW".into()),
+            channel_id: Some("UC123".into()),
+            ..Default::default()
+        };
+        st.open_video_context_menu(vid, 20, 10);
+        let backend = TestBackend::new(120, 36);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| render_video_context_menu(f, &mut st)).unwrap();
+        let buf = term.backend().buffer();
+        let txt: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(txt.contains("Play Now"));
+        assert!(txt.contains("Subscribe to Channel"));
+        assert!(txt.contains("Not interested"));
+        assert!(txt.contains("Don't recommend channel"));
+        for cell in buf.content() {
+            assert_eq!(cell.bg, Color::Reset);
+        }
+        let m = st.context_menu.as_ref().unwrap();
+        assert_eq!(m.hitboxes.len(), 8);
     }
 }

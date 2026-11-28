@@ -59,6 +59,10 @@ pub fn render_app(frame: &mut Frame, state: &mut AppState) {
         ActiveOverlay::ConfirmQuit => help::render_confirm_quit_modal(frame, state),
     }
 
+    if state.context_menu.is_some() {
+        help::render_video_context_menu(frame, state);
+    }
+
     if let Some((ref msg, _)) = state.toast {
         help::render_toast(frame, msg, state);
     }

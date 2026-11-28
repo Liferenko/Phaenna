@@ -87,11 +87,10 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] Karaoke Stage with HD Big Lyrics (1x / 2x / 3x): Sing along with huge half-block lyrics that fill the screen, smooth green word-sweep pacing, and 4 simple bracketed controls (Vocals, Size, Sweep, Sync).",
-    "[NEW] Phaenna Pulse Dashboard: Rebuilt analytics from scratch with plain-English watch stats, time reclaimed by SponsorBlock & speed, Top Creators, Pick Back Up unfinished videos, and 7-day / 24-hour charts.",
-    "[NEW] Transparent Ink & Frame Design: Removed solid colored boxes behind tabs, badges, controls, and cards so your terminal wallpaper shines cleanly behind crisp colored text and rounded frames.",
-    "[NEW] Scrollable Shortcut Guide (?): Redesigned the Help popup with plain-English descriptions, clickable category tabs (including Music & Karaoke), and smooth keyboard/mouse-wheel scrolling.",
-    "[FIXED] Clean Instant Exit & 11-Card Loading Deck: Fixed Phaenna lingering or throttling CPU cores on exit, terminated orphaned mpv processes cleanly, and fixed the 11 loading cards to cycle without repeats across restarts.",
+    "[NEW] Subscribe & Unsubscribe Button: Subscribe or unsubscribe directly from any Channel page or Video Detail view (colored text when subscribed, grey when unsubscribed), synced to your YouTube account and SQLite.",
+    "[NEW] Right-Click Context Menu: Right-click any video card or channel upload (everywhere except YouTube Music) to Play, Open Details, Queue, Save to Watch Later, Open Channel, Subscribe, Remove video, or Don't recommend channel.",
+    "[NEW] Not Interested & Don't Recommend Channel: Instantly hide individual videos or mute entire channels across Home, Shorts, Subscriptions, History, Search, and Channel feeds—persisted across refreshes and restarts.",
+    "[IMPROVED] Cleaner Channel Screen: Removed the leftover bottom keybind bar and solid NEW badge box on Channel Uploads to match the transparent Ink & Frame design.",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

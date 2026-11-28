@@ -16,6 +16,7 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
     let theme = state.base_theme();
     let area = frame.area();
     let now_unix = unix_now_secs();
+    state.channel_subscribe_hitbox = None;
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -23,9 +24,18 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
         .constraints([
             Constraint::Length(3),
             Constraint::Min(10),
-            Constraint::Length(2),
         ])
         .split(area);
+
+    let is_subbed = state.is_channel_subscribed(state.channel_id.as_deref(), &state.channel_title);
+    let sub_lbl = if is_subbed { " [ Subscribed ] " } else { " [ Subscribe ] " };
+    let sub_style = if is_subbed {
+        Style::default()
+            .fg(theme.primary)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.text_dim)
+    };
 
     let header_blk = Block::default()
         .title(Span::styled(
@@ -37,19 +47,39 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.primary));
+    let header_inner = header_blk.inner(rows[0]);
+    frame.render_widget(header_blk, rows[0]);
 
     let subtitle = if state.is_loading_channel {
         "Syncing latest uploads & Atom feed...".to_string()
     } else {
         format!(
-            "{} videos indexed · ID: {} · Press [Space/p] to play in Reference 4K or [a] to add to Continue Watching",
+            "{} videos indexed · ID: {}",
             state.channel_videos.len(),
             state.channel_id.as_deref().unwrap_or("handle")
         )
     };
+    let sub_w = sub_lbl.chars().count() as u16;
+    let avail_sub = header_inner.width.saturating_sub(sub_w + 2) as usize;
+    let left_fit: String = subtitle.chars().take(avail_sub).collect();
+    let gap = header_inner
+        .width
+        .saturating_sub(left_fit.chars().count() as u16 + sub_w) as usize;
+    if header_inner.width >= sub_w + 4 {
+        state.channel_subscribe_hitbox = Some(Rect::new(
+            header_inner.x + header_inner.width.saturating_sub(sub_w),
+            header_inner.y,
+            sub_w,
+            1,
+        ));
+    }
     frame.render_widget(
-        Paragraph::new(Span::styled(subtitle, Style::default().fg(theme.accent))).block(header_blk),
-        rows[0],
+        Paragraph::new(Line::from(vec![
+            Span::styled(left_fit, Style::default().fg(theme.accent)),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(sub_lbl, sub_style),
+        ])),
+        header_inner,
     );
 
     // 58% Left Catalog List / 42% Right Live 16:9 Preview Inspector
@@ -69,6 +99,7 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border_idle));
     let list_inner = list_blk.inner(panes[0]);
+    state.channel_list_rect = list_inner;
     frame.render_widget(list_blk, panes[0]);
 
     let selected_video = if state.channel_videos.is_empty() {
@@ -85,6 +116,7 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
             .channel_cursor
             .min(state.channel_videos.len().saturating_sub(1));
         let start = if cur >= max_vis { cur + 1 - max_vis } else { 0 };
+        state.channel_list_scroll = start;
 
         let to_queue: Vec<(String, String)> = state
             .channel_videos
@@ -182,7 +214,7 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
                 now_unix,
                 &badges,
                 None,
-                "[Space/p] Play · [Enter] Detail · [a/+] +CW · [Esc] Back",
+                "",
             );
         }
     } else {
@@ -200,16 +232,4 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
             empty_inner,
         );
     }
-
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("[j/k] Navigate ", Style::default().fg(theme.primary)),
-            Span::styled("· [Enter] Open Detail ", Style::default().fg(theme.accent)),
-            Span::styled("· [Space/p] Play Immediate ", Style::default().fg(theme.secondary)),
-            Span::styled("· [a] +Continue Watching ", Style::default().fg(theme.primary)),
-            Span::styled("· [Esc] Back to Detail", Style::default().fg(theme.text_dim)),
-        ]))
-        .alignment(Alignment::Center),
-        rows[2],
-    );
 }

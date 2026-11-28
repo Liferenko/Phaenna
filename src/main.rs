@@ -699,6 +699,15 @@ async fn hydrate_state_from_db(state: &mut AppState, pool: &SqlitePool) {
     if let Ok(off) = get_offline_videos(pool).await {
         state.offline_paths = off;
     }
+    if let Ok(subs) = crate::db::user::get_subscribed_channel_ids(pool).await {
+        state.subscribed_channel_ids = subs;
+    }
+    if let Ok(dis) = crate::db::user::get_dismissed_video_ids(pool).await {
+        state.dismissed_video_ids = dis;
+    }
+    if let Ok(muted) = crate::db::user::get_muted_channel_keys(pool).await {
+        state.muted_channel_keys = muted;
+    }
 
     if let Ok(cw) = get_continue_watching(pool).await {
         if let Some(entry) = state
@@ -732,6 +741,7 @@ async fn hydrate_state_from_db(state: &mut AppState, pool: &SqlitePool) {
         state.shorts_subscribed = cached_sub;
     }
     state.sync_active_shorts_list();
+    state.purge_hidden_videos();
     karaoke_ops::hydrate_karaoke_from_db(state, pool).await;
 
     if let Ok(local_hist) = get_local_watch_history_videos(pool, 200).await {
@@ -1575,6 +1585,10 @@ async fn handle_app_message(
                     }
                 }
             }
+            let items: Vec<VideoItem> = items
+                .into_iter()
+                .filter(|v| !state.is_video_hidden_by_user(v))
+                .collect();
             if !is_from_cache && feed_key == HISTORY {
                 for v in &items {
                     state.watched_ids.insert(v.id.clone());
@@ -9189,6 +9203,143 @@ async fn apply_search_hit(
     }
 }
 
+async fn toggle_channel_subscription(
+    channel_id: Option<String>,
+    channel_name: String,
+    state: &mut AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    let cid = channel_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let key = cid
+        .clone()
+        .unwrap_or_else(|| format!("name:{}", channel_name.trim().to_ascii_lowercase()));
+    if key == "name:" {
+        return;
+    }
+    let currently_subbed = state.is_channel_subscribed(cid.as_deref(), &channel_name);
+    let next_sub = !currently_subbed;
+    if next_sub {
+        state.subscribed_channel_ids.insert(key.clone());
+    } else {
+        state.subscribed_channel_ids.remove(&key);
+        if let Some(ref c) = cid {
+            state.subscribed_channel_ids.remove(c);
+        }
+    }
+    let _ = crate::db::user::set_channel_subscribed(pool, &key, &channel_name, next_sub, now_unix()).await;
+
+    let label = if channel_name.trim().is_empty() {
+        "channel".to_string()
+    } else {
+        channel_name.trim().to_string()
+    };
+    state.show_toast(if next_sub {
+        format!("Subscribed to {label}")
+    } else {
+        format!("Unsubscribed from {label}")
+    });
+
+    if let (Some(real_cid), Some(sess)) = (cid, state.auth_vault.active_account().cloned()) {
+        let c = client.clone();
+        let tx_s = tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                crate::api::innertube::set_youtube_subscription(&c, &sess, &real_cid, next_sub).await
+            {
+                let _ = tx_s
+                    .send(AppMessage::ShowToast(format!("Saved locally (YouTube sync: {e})")))
+                    .await;
+            }
+        });
+    }
+}
+
+async fn execute_context_menu_action(
+    action: crate::state::ContextMenuAction,
+    video: VideoItem,
+    state: &mut AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    use crate::state::ContextMenuAction;
+    match action {
+        ContextMenuAction::PlayNow => {
+            start_nonblocking_playback(&video, None, state, pool, tx, client).await;
+        }
+        ContextMenuAction::OpenDetail => {
+            open_detail_for_video(video, state, pool, tx, client);
+        }
+        ContextMenuAction::ToggleContinueWatching => {
+            if state.is_in_continue_watching(&video.id) {
+                let _ = remove_continue_watching(pool, &video.id).await;
+                if let Some((_, list)) = state
+                    .categories
+                    .iter_mut()
+                    .find(|(c, _)| *c == Category::ContinueWatching)
+                {
+                    list.retain(|v| v.id != video.id);
+                }
+                state.continue_watching_meta.remove(video.clean_id());
+                state.show_toast("Removed from Continue Watching");
+            } else {
+                pin_video_to_continue_watching(&video, state, pool).await;
+            }
+        }
+        ContextMenuAction::ToggleWatchLater => {
+            toggle_watch_later(&video, state, pool, client).await;
+        }
+        ContextMenuAction::OpenChannel => {
+            open_channel_for_video(&video, state, tx, client);
+        }
+        ContextMenuAction::ToggleSubscribe => {
+            toggle_channel_subscription(
+                video.channel_id.clone(),
+                video.display_uploader().to_string(),
+                state,
+                pool,
+                tx,
+                client,
+            )
+            .await;
+        }
+        ContextMenuAction::NotInterested => {
+            let _ = crate::db::user::dismiss_video(pool, &video.id, now_unix()).await;
+            state.dismissed_video_ids.insert(video.id.clone());
+            state.dismissed_video_ids.insert(video.clean_id().to_string());
+            state.purge_hidden_videos();
+            state.kitty_flush_needed = true;
+            state.show_toast("Removed video from feed");
+        }
+        ContextMenuAction::DontRecommendChannel => {
+            let ch_name = video.display_uploader().to_string();
+            if let Ok(key) = crate::db::user::mute_channel(
+                pool,
+                video.channel_id.as_deref(),
+                &ch_name,
+                now_unix(),
+            )
+            .await
+            {
+                state.muted_channel_keys.insert(key);
+            }
+            let name_key = crate::db::user::normalize_channel_mute_key(None, &ch_name);
+            if name_key != "name:" {
+                state.muted_channel_keys.insert(name_key);
+            }
+            state.purge_hidden_videos();
+            state.kitty_flush_needed = true;
+            state.show_toast(format!("Won't recommend {ch_name} again"));
+        }
+    }
+}
+
 async fn handle_mouse_event(
     mouse: MouseEvent,
     state: &mut AppState,
@@ -9200,6 +9351,54 @@ async fn handle_mouse_event(
         return false;
     };
     let frame_area = ratatui::layout::Rect::new(0, 0, w, h);
+
+    // 0. Active Right-Click Context Menu captures mouse events first
+    if let Some(menu) = state.context_menu.clone() {
+        let in_rect = |r: ratatui::layout::Rect| -> bool {
+            r.width > 0
+                && r.height > 0
+                && mouse.column >= r.x
+                && mouse.column < r.x + r.width
+                && mouse.row >= r.y
+                && mouse.row < r.y + r.height
+        };
+        match mouse.kind {
+            MouseEventKind::Moved => {
+                if let Some((idx, _)) = menu
+                    .hitboxes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (r, _))| in_rect(*r))
+                {
+                    if let Some(ref mut m) = state.context_menu {
+                        if m.cursor != idx {
+                            m.cursor = idx;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some((_, act)) = menu.hitboxes.iter().find(|(r, _)| in_rect(*r)).copied() {
+                    let vid = menu.video.clone();
+                    state.context_menu = None;
+                    state.kitty_flush_needed = true;
+                    execute_context_menu_action(act, vid, state, pool, tx, client).await;
+                    return true;
+                }
+                state.context_menu = None;
+                state.kitty_flush_needed = true;
+                return true;
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                state.context_menu = None;
+                state.kitty_flush_needed = true;
+                return true;
+            }
+            _ => return false,
+        }
+    }
 
     if state.overlay != ActiveOverlay::None || state.screen != Screen::Home {
         if state.overlay == ActiveOverlay::ConfirmQuit {
@@ -9809,6 +10008,17 @@ async fn handle_mouse_event(
                             DetailHit::OpenChannel(v) => {
                                 open_channel_for_video(&v, state, tx, client);
                             }
+                            DetailHit::ToggleSubscribe(v) => {
+                                toggle_channel_subscription(
+                                    v.channel_id.clone(),
+                                    v.display_uploader().to_string(),
+                                    state,
+                                    pool,
+                                    tx,
+                                    client,
+                                )
+                                .await;
+                            }
                             DetailHit::SelectUpNext(v) => {
                                 open_detail_for_video(v, state, pool, tx, client);
                             }
@@ -9937,6 +10147,52 @@ async fn handle_mouse_event(
                     return true;
                 }
                 _ => {}
+            }
+        }
+
+        if state.overlay == ActiveOverlay::None && state.screen == Screen::Channel {
+            let in_rect = |r: ratatui::layout::Rect| -> bool {
+                r.width > 0
+                    && r.height > 0
+                    && mouse.column >= r.x
+                    && mouse.column < r.x + r.width
+                    && mouse.row >= r.y
+                    && mouse.row < r.y + r.height
+            };
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                if let Some(sub_r) = state.channel_subscribe_hitbox {
+                    if in_rect(sub_r) {
+                        toggle_channel_subscription(
+                            state.channel_id.clone(),
+                            state.channel_title.clone(),
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                        return true;
+                    }
+                }
+                if in_rect(state.channel_list_rect) {
+                    let rel = (mouse.row - state.channel_list_rect.y) as usize;
+                    let idx = state.channel_list_scroll + rel;
+                    if idx < state.channel_videos.len() {
+                        state.channel_cursor = idx;
+                        return true;
+                    }
+                }
+            }
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right))
+                && in_rect(state.channel_list_rect)
+            {
+                let rel = (mouse.row - state.channel_list_rect.y) as usize;
+                let idx = state.channel_list_scroll + rel;
+                if let Some(v) = state.channel_videos.get(idx).cloned() {
+                    state.channel_cursor = idx;
+                    state.open_video_context_menu(v, mouse.column, mouse.row);
+                    return true;
+                }
             }
         }
 
@@ -10121,6 +10377,44 @@ async fn handle_mouse_event(
                 return true;
             }
         }
+        MouseEventKind::Down(MouseButton::Right) => {
+            if active_cat != Category::Music {
+                let videos = state.current_filtered_videos();
+                let hit_idx = if cw_deck {
+                    let vis_rows = (grid_area.height as usize / 4).max(1);
+                    let cur = state.category_cursors[state.active_category]
+                        .min(videos.len().saturating_sub(1));
+                    let start = cur.saturating_sub(vis_rows.saturating_sub(1));
+                    if mouse.row >= grid_area.y + 1
+                        && mouse.row < grid_area.y + grid_area.height.saturating_sub(1)
+                    {
+                        let rel = ((mouse.row - (grid_area.y + 1)) as usize) / 4;
+                        let idx = start + rel;
+                        (idx < videos.len()).then_some(idx)
+                    } else {
+                        None
+                    }
+                } else {
+                    let card_grid = effective_grid_area(grid_area, active_cat);
+                    let cur = state.category_cursors[state.active_category];
+                    grid_card_index_at_for_size(
+                        card_grid,
+                        mouse.column,
+                        mouse.row,
+                        cur,
+                        videos.len(),
+                        state.config.grid_card_size,
+                    )
+                };
+                if let Some(idx) = hit_idx {
+                    if let Some(v) = videos.get(idx).cloned() {
+                        state.category_cursors[state.active_category] = idx;
+                        state.open_video_context_menu(v, mouse.column, mouse.row);
+                        return true;
+                    }
+                }
+            }
+        }
         MouseEventKind::ScrollDown => {
             if active_cat == Category::Music {
                 return handle_music_mouse_event(mouse, state, pool, tx, client).await;
@@ -10173,6 +10467,37 @@ async fn handle_key_event(
     tx: &mpsc::Sender<AppMessage>,
     client: &reqwest::Client,
 ) -> bool {
+    // 0. Active Right-Click Context Menu captures keyboard first
+    if let Some(menu) = state.context_menu.clone() {
+        let count = menu.hitboxes.len().max(1);
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.context_menu = None;
+                state.kitty_flush_needed = true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(ref mut m) = state.context_menu {
+                    m.cursor = if m.cursor == 0 { count - 1 } else { m.cursor - 1 };
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(ref mut m) = state.context_menu {
+                    m.cursor = (m.cursor + 1) % count;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some((_, act)) = menu.hitboxes.get(menu.cursor).copied() {
+                    let vid = menu.video.clone();
+                    state.context_menu = None;
+                    state.kitty_flush_needed = true;
+                    execute_context_menu_action(act, vid, state, pool, tx, client).await;
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
     // 1. Handle active modal overlay first
     if state.overlay != ActiveOverlay::None {
         handle_overlay_key(code, modifiers, state, pool, tx, client).await;

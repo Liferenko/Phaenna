@@ -179,6 +179,7 @@ pub enum AnalysisHit {
     BudgetDelta(i32),
     SelectChannel(usize),
     SelectSession(usize),
+    SelectResume(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

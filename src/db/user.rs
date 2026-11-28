@@ -119,9 +119,9 @@ impl AnalysisTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "1 Overview",
-            Self::Channels => "2 Channels",
-            Self::Habits => "3 Habits & Ledger",
+            Self::Overview => "1 Pulse",
+            Self::Channels => "2 Creators & Taste",
+            Self::Habits => "3 Watch Log",
         }
     }
 }
@@ -257,8 +257,32 @@ pub struct WatchSessionWrite<'a> {
     pub completed: bool,
 }
 
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ResumeItem {
+    pub video_id: String,
+    pub title: String,
+    pub channel_id: Option<String>,
+    pub channel_name: String,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub progress_pct: f64,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct RewatchedItem {
+    pub video_id: String,
+    pub title: String,
+    pub channel_id: Option<String>,
+    pub channel_name: String,
+    pub play_count: usize,
+    pub total_mins: f64,
+}
+
 /// Aggregated personal telemetry powering `[A] Phaenna Analysis`.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct UserAnalytics {
     pub include_yt_sync: bool,
     pub daily_budget_mins: u32,
@@ -303,6 +327,11 @@ pub struct UserAnalytics {
     pub insights: Vec<String>,
     pub recent_watch_log: Vec<RecentWatchItem>,
     pub has_yt_backlog_only: bool,
+    pub resume_items: Vec<ResumeItem>,
+    pub most_rewatched: Vec<RewatchedItem>,
+    pub watch_later_total_secs: u64,
+    pub karaoke_playlists_count: usize,
+    pub karaoke_tracks_count: usize,
 }
 
 impl Default for UserAnalytics {
@@ -331,7 +360,7 @@ impl Default for UserAnalytics {
             budget_hit_days: 0,
             budget_total_days: 0,
             peak_hour: 20,
-            peak_window_label: "20:00 - 22:00",
+            peak_window_label: "Evening (6 PM - 12 AM)",
             hourly_minutes: [0.0; 24],
             weekday_minutes: [0.0; 7],
             weekday_avg_mins: 0.0,
@@ -339,10 +368,10 @@ impl Default for UserAnalytics {
             thermal_activity: vec![0; 84],
             daily_pace: Vec::new(),
             format_buckets: [
-                FormatBucket { label: "<5m Clips", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
-                FormatBucket { label: "5-20m Essay", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
-                FormatBucket { label: "20-60m Deep", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
-                FormatBucket { label: "60m+ Long", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
+                FormatBucket { label: "Quick (<5m)", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
+                FormatBucket { label: "Standard (5-20m)", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
+                FormatBucket { label: "Deep Dive (20-60m)", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
+                FormatBucket { label: "Long Form (60m+)", video_count: 0, actual_hours: 0.0, share_pct: 0.0, finish_rate_pct: 0.0 },
             ],
             top_channels: Vec::new(),
             unique_channels_count: 0,
@@ -356,6 +385,11 @@ impl Default for UserAnalytics {
             insights: Vec::new(),
             recent_watch_log: Vec::new(),
             has_yt_backlog_only: false,
+            resume_items: Vec::new(),
+            most_rewatched: Vec::new(),
+            watch_later_total_secs: 0,
+            karaoke_playlists_count: 0,
+            karaoke_tracks_count: 0,
         }
     }
 }
@@ -1695,6 +1729,83 @@ pub async fn compute_user_analytics_at(
             night_pct
         ));
     }
+
+    // Actionable "Pick Back Up" unfinished videos (10%..=88% progress)
+    if let Ok(resume_rows) = sqlx::query_as::<_, (String, String, Option<String>, String, f64, f64)>(
+        "SELECT p.video_id, COALESCE(v.title, p.video_id), v.channel_id, COALESCE(v.channel_name, ''),
+                p.position_secs, p.duration_secs
+         FROM playback_progress p
+         LEFT JOIN videos v ON v.id = p.video_id
+         WHERE p.duration_secs >= 60.0
+           AND (p.position_secs / p.duration_secs) BETWEEN 0.10 AND 0.88
+         ORDER BY p.updated_at DESC
+         LIMIT 6",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for (video_id, title, channel_id, channel_name, position_secs, duration_secs) in resume_rows {
+            let progress_pct = ((position_secs / duration_secs.max(1.0)) * 100.0).clamp(0.0, 99.0);
+            out.resume_items.push(ResumeItem {
+                video_id,
+                title,
+                channel_id,
+                channel_name,
+                position_secs,
+                duration_secs,
+                progress_pct,
+            });
+        }
+    }
+
+    // Most rewatched videos (2+ playback sessions)
+    if let Ok(rewatch_rows) = sqlx::query_as::<_, (String, String, Option<String>, String, i64, f64)>(
+        "SELECT s.video_id, COALESCE(v.title, s.video_id), COALESCE(v.channel_id, s.channel_id),
+                COALESCE(NULLIF(v.channel_name, ''), s.channel_name),
+                COUNT(*) AS cnt, COALESCE(SUM(s.watched_secs), 0.0) / 60.0
+         FROM watch_sessions s
+         LEFT JOIN videos v ON v.id = s.video_id
+         GROUP BY s.video_id
+         HAVING cnt >= 2
+         ORDER BY cnt DESC, SUM(s.watched_secs) DESC
+         LIMIT 5",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for (video_id, title, channel_id, channel_name, cnt, total_mins) in rewatch_rows {
+            out.most_rewatched.push(RewatchedItem {
+                video_id,
+                title,
+                channel_id,
+                channel_name,
+                play_count: cnt.max(0) as usize,
+                total_mins,
+            });
+        }
+    }
+
+    // Watch Later total runtime + Karaoke library snapshot
+    out.watch_later_total_secs = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT SUM(COALESCE(v.duration_secs, 0)) FROM watch_later wl LEFT JOIN videos v ON v.id = wl.video_id",
+    )
+    .fetch_one(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+    .max(0) as u64;
+
+    out.karaoke_playlists_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM karaoke_playlists")
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+        .max(0) as usize;
+    out.karaoke_tracks_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM karaoke_playlist_items")
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+        .max(0) as usize;
 
     Ok(out)
 }

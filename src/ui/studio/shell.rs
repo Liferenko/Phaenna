@@ -58,15 +58,13 @@ pub fn render_studio_shell(frame: &mut Frame, state: &mut AppState) -> Option<Re
         Span::styled(
             format!(" PLAYBACK STUDIO - {} ", display_title),
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             badge_text,
             Style::default()
-                .fg(Color::Black)
-                .bg(if live {
+                .fg(if live {
                     Color::Rgb(52, 211, 153)
                 } else {
                     theme.secondary
@@ -76,8 +74,7 @@ pub fn render_studio_shell(frame: &mut Frame, state: &mut AppState) -> Option<Re
         Span::styled(
             mode_badge,
             Style::default()
-                .fg(Color::Black)
-                .bg(mode_bg)
+                .fg(mode_bg)
                 .add_modifier(Modifier::BOLD),
         ),
     ];
@@ -96,8 +93,7 @@ pub fn render_studio_shell(frame: &mut Frame, state: &mut AppState) -> Option<Re
                 codec_tag
             ),
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.accent)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -113,8 +109,7 @@ pub fn render_studio_shell(frame: &mut Frame, state: &mut AppState) -> Option<Re
         title_spans.push(Span::styled(
             lbl,
             Style::default()
-                .fg(Color::Black)
-                .bg(if state.live_playback.picture_bypass {
+                .fg(if state.live_playback.picture_bypass {
                     Color::Rgb(148, 163, 184)
                 } else {
                     theme.secondary
@@ -132,8 +127,7 @@ pub fn render_studio_shell(frame: &mut Frame, state: &mut AppState) -> Option<Re
         title_spans.push(Span::styled(
             format!(" [{}] ", state.config.network_mode.short_badge()),
             Style::default()
-                .fg(Color::Black)
-                .bg(net_bg)
+                .fg(net_bg)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -141,8 +135,7 @@ pub fn render_studio_shell(frame: &mut Frame, state: &mut AppState) -> Option<Re
         title_spans.push(Span::styled(
             format!(" [{}] ", state.config.live_mode.short_badge()),
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(248, 113, 113))
+                .fg(Color::Rgb(248, 113, 113))
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -166,13 +159,11 @@ pub fn render_studio_shell(frame: &mut Frame, state: &mut AppState) -> Option<Re
             Constraint::Length(1), // 0: 6-page clickable tab bar
             Constraint::Length(3), // 1: Persistent Mini Transport Strip
             Constraint::Min(10),   // 2: Active Page Canvas
-            Constraint::Length(1), // 3: Contextual keybar
         ])
         .split(inner);
 
     render_page_tabs(frame, rows[0], state);
     render_transport_banner(frame, rows[1], state);
-    render_footer_keybar(frame, rows[3], state);
 
     Some(rows[2])
 }
@@ -201,8 +192,7 @@ fn render_page_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         let st = if is_active {
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.text_dim)
@@ -301,12 +291,17 @@ fn render_transport_banner(frame: &mut Frame, area: Rect, state: &mut AppState) 
             ),
         ]);
         frame.render_widget(Paragraph::new(summary), cols[0]);
+        let net_ink = if net_fg == Color::Black && net_bg != Color::Reset {
+            net_bg
+        } else {
+            net_fg
+        };
         frame.render_widget(
             Paragraph::new(Span::styled(
                 net_pill,
                 Style::default()
-                    .fg(net_fg)
-                    .bg(net_bg)
+                    .fg(net_ink)
+                    .bg(Color::Reset)
                     .add_modifier(Modifier::BOLD),
             )),
             cols[1],
@@ -315,8 +310,7 @@ fn render_transport_banner(frame: &mut Frame, area: Rect, state: &mut AppState) 
             Paragraph::new(Span::styled(
                 dub_pill,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(if dub_on {
+                    .fg(if dub_on {
                         Color::Rgb(251, 191, 36)
                     } else {
                         theme.accent
@@ -329,8 +323,7 @@ fn render_transport_banner(frame: &mut Frame, area: Rect, state: &mut AppState) 
             Paragraph::new(Span::styled(
                 launch_label,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(52, 211, 153))
+                    .fg(Color::Rgb(52, 211, 153))
                     .add_modifier(Modifier::BOLD),
             )),
             cols[3],
@@ -386,8 +379,7 @@ fn render_transport_banner(frame: &mut Frame, area: Rect, state: &mut AppState) 
         Paragraph::new(Span::styled(
             play_lbl,
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         )),
         cols[0],
@@ -480,8 +472,7 @@ fn render_transport_banner(frame: &mut Frame, area: Rect, state: &mut AppState) 
         Paragraph::new(Span::styled(
             dub_pill,
             Style::default()
-                .fg(Color::Black)
-                .bg(if dub_on {
+                .fg(if dub_on {
                     Color::Rgb(251, 191, 36)
                 } else {
                     Color::Rgb(52, 211, 153)
@@ -503,6 +494,7 @@ fn render_transport_banner(frame: &mut Frame, area: Rect, state: &mut AppState) 
     hits.push((cols[7], PlayOptionsHit::ToggleDub));
 }
 
+#[allow(dead_code)]
 fn render_footer_keybar(frame: &mut Frame, area: Rect, state: &AppState) {
     let theme = state.base_theme();
     let live = state.has_live_ipc();

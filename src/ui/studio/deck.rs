@@ -401,8 +401,7 @@ fn render_transport_session_pane(frame: &mut Frame, area: Rect, state: &mut AppS
             };
             let st = if active {
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.primary)
+                    .fg(theme.primary)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme.text)
@@ -524,8 +523,7 @@ fn render_transport_session_pane(frame: &mut Frame, area: Rect, state: &mut AppS
         },
         if state.live_playback.muted {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(239, 68, 68))
+                .fg(Color::Rgb(239, 68, 68))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.accent)
@@ -593,8 +591,7 @@ fn render_transport_session_pane(frame: &mut Frame, area: Rect, state: &mut AppS
                     format!("[{lvl}%]"),
                     if active {
                         Style::default()
-                            .fg(Color::Black)
-                            .bg(theme.primary)
+                            .fg(theme.primary)
                             .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.text)
@@ -773,8 +770,7 @@ fn render_transport_session_pane(frame: &mut Frame, area: Rect, state: &mut AppS
                     format!("[{}]", mode.label()),
                     if active {
                         Style::default()
-                            .fg(Color::Black)
-                            .bg(if mode == SleepTimerMode::Off {
+                            .fg(if mode == SleepTimerMode::Off {
                                 theme.secondary
                             } else {
                                 Color::Rgb(251, 191, 36)
@@ -912,8 +908,7 @@ fn render_transport_session_pane(frame: &mut Frame, area: Rect, state: &mut AppS
                 "[Enter Launch Video]".to_string()
             },
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(52, 211, 153))
+                .fg(Color::Rgb(52, 211, 153))
                 .add_modifier(Modifier::BOLD),
             PlayOptionsHit::LaunchOrRelaunch,
         ),
@@ -1041,8 +1036,7 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 format!("[{}]", p.short_label()),
                 if act {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.primary)
+                        .fg(theme.primary)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text)
@@ -1068,8 +1062,7 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 format!("[{}]", p.short_label()),
                 if act {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.primary)
+                        .fg(theme.primary)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text)
@@ -1086,8 +1079,7 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
         },
         if bypass {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(251, 191, 36))
+                .fg(Color::Rgb(251, 191, 36))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.accent)
@@ -1270,8 +1262,7 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 format!("[{lbl}]"),
                 if act {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.secondary)
+                        .fg(theme.secondary)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text_dim)
@@ -1392,8 +1383,7 @@ fn render_quick_presets_strip(frame: &mut Frame, area: Rect, state: &mut AppStat
                 lbl,
                 if active {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(col)
+                        .fg(col)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text_dim)

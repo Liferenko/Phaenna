@@ -46,8 +46,7 @@ pub fn render_audio_page(frame: &mut Frame, area: Rect, state: &mut AppState) {
 fn pill_style(active: bool, bg: Color, idle_fg: Color) -> Style {
     if active {
         Style::default()
-            .fg(Color::Black)
-            .bg(bg)
+            .fg(bg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(idle_fg)
@@ -149,8 +148,7 @@ fn render_tracks_and_spatial_pane(frame: &mut Frame, area: Rect, state: &mut App
             let state_lbl = if active { "[ACT]" } else { "Ready" };
             let st = if active {
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.primary)
+                    .fg(theme.primary)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme.text)
@@ -715,8 +713,7 @@ fn render_10band_equalizer_deck(frame: &mut Frame, area: Rect, state: &mut AppSt
                 lbl_str,
                 if is_selected {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.primary)
+                        .fg(theme.primary)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text)

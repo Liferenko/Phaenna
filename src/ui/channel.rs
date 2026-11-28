@@ -31,8 +31,7 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
         .title(Span::styled(
             format!(" CHANNEL UPLOADS — {} ", state.channel_title),
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -115,7 +114,7 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
             .take(max_vis)
         {
             let sel = idx == cur;
-            let bg = if sel { Color::Rgb(32, 38, 54) } else { Color::Reset };
+            let bg = if sel { Color::Reset } else { Color::Reset };
             let badge = if state.watched_ids.contains(&v.id) {
                 Span::styled("[OK] ", Style::default().fg(theme.accent).bg(bg))
             } else if v.is_new_release(now_unix) {

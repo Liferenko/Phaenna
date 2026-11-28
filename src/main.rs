@@ -268,6 +268,13 @@ async fn main() -> anyhow::Result<()> {
             }
             SIGNAL_EXIT_REQUESTED.store(true, Ordering::SeqCst);
             terminate_owned_player_processes();
+            // Watchdog: if the main loop is blocked in an await/syscall when the terminal
+            // closes (SIGHUP/SIGTERM/SIGINT), guarantee the process exits instead of
+            // lingering or spinning CPU cores.
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+            std::process::exit(0);
         });
     }
     let backend = CrosstermBackend::new(stdout);
@@ -593,13 +600,27 @@ async fn main() -> anyhow::Result<()> {
             || state.is_loading_channel
             || state.search_pending_remote;
         let poll_ms = if is_animating { 8 } else { 45 };
-        if event::poll(Duration::from_millis(poll_ms))? {
+        let has_event = match event::poll(Duration::from_millis(poll_ms)) {
+            Ok(ready) => ready,
+            Err(_) => {
+                // Terminal/PTY closed or broken pipe — exit cleanly instead of spinning.
+                break;
+            }
+        };
+        if SIGNAL_EXIT_REQUESTED.load(Ordering::Relaxed) {
+            break;
+        }
+        if has_event {
             let prev_focus = (
                 state.screen,
                 state.active_category,
                 state.category_cursors[state.active_category],
             );
-            match event::read()? {
+            let ev = match event::read() {
+                Ok(ev) => ev,
+                Err(_) => break,
+            };
+            match ev {
                 Event::Resize(_, _) => needs_redraw = true,
                 Event::Mouse(mouse) => {
                     if handle_mouse_event(mouse, &mut state, &pool, &tx, &client).await {
@@ -646,14 +667,19 @@ async fn main() -> anyhow::Result<()> {
     }
     terminate_owned_player_processes();
 
-    disable_raw_mode()?;
-    execute!(
+    let _ = disable_raw_mode();
+    let _ = execute!(
         terminal.backend_mut(),
         LeaveAlternateScreen,
         DisableMouseCapture
-    )?;
-    terminal.show_cursor()?;
-    Ok(())
+    );
+    let _ = terminal.show_cursor();
+    drop(terminal);
+
+    // Flush SQLite WAL cleanly with a hard bound, then exit immediately so background
+    // `spawn_blocking` / LAN remote / HTTP tasks cannot hang `#[tokio::main]` shutdown.
+    let _ = tokio::time::timeout(Duration::from_millis(300), pool.close()).await;
+    std::process::exit(0);
 }
 
 async fn hydrate_state_from_db(state: &mut AppState, pool: &SqlitePool) {
@@ -3841,7 +3867,11 @@ async fn start_nonblocking_playback_with_live_opts(
         } else {
             None
         },
-        loading_variant_idx: crate::services::loading_art::next_loading_variant_index(),
+        loading_variant_idx: if eff_quality != Quality::AudioOnly && !force_audio_headless {
+            crate::services::loading_art::next_loading_variant_index()
+        } else {
+            0
+        },
         loading_channel: video.display_uploader().to_string(),
         loading_quality: match eff_quality {
             Quality::Best => "BEST",
@@ -6622,6 +6652,21 @@ async fn apply_analysis_hit(
                 open_selected_analysis_row(state, pool, tx, client);
             } else {
                 state.analysis_cursor = idx;
+            }
+        }
+        AnalysisHit::SelectResume(idx) => {
+            if let Some(item) = state.analytics.resume_items.get(idx).cloned() {
+                let stub = VideoItem {
+                    id: item.video_id.clone(),
+                    title: item.title,
+                    uploader: (!item.channel_name.is_empty()).then_some(item.channel_name),
+                    channel_id: item.channel_id,
+                    duration: (item.duration_secs > 0.0).then_some(item.duration_secs.round() as u64),
+                    webpage_url: Some(youtube_watch_url(&item.video_id)),
+                    ..VideoItem::default()
+                };
+                state.overlay = ActiveOverlay::None;
+                open_detail_for_video(stub, state, pool, tx, client);
             }
         }
     }

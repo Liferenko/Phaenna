@@ -18,8 +18,7 @@ pub fn render_cast_modal(frame: &mut Frame, state: &AppState) {
         .title(Span::styled(
             " AIRPLAY 2 & DLNA TV CASTING ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.secondary)
+                .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -87,7 +86,7 @@ pub fn render_cast_modal(frame: &mut Frame, state: &AppState) {
         let mut ls = ListState::default();
         ls.select(Some(state.cast_cursor.min(state.cast_devices.len().saturating_sub(1))));
         frame.render_stateful_widget(
-            List::new(items).highlight_style(Style::default().bg(Color::Rgb(34, 40, 56))),
+            List::new(items).highlight_style(Style::default().bg(Color::Reset)),
             rows[1],
             &mut ls,
         );

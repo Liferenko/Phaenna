@@ -18,8 +18,7 @@ pub fn render_download_modal(frame: &mut Frame, state: &AppState) {
         .title(Span::styled(
             " ⬇ OFFLINE VAULT DOWNLOADER ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.accent)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -65,7 +64,7 @@ pub fn render_download_modal(frame: &mut Frame, state: &AppState) {
         let ratio = (job.percent / 100.0).clamp(0.0, 1.0) as f64;
         let gauge = Gauge::default()
             .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded))
-            .gauge_style(Style::default().fg(theme.accent).bg(theme.border_idle))
+            .gauge_style(Style::default().fg(theme.accent).bg(Color::Reset))
             .ratio(ratio)
             .label(format!("{:.1}%", job.percent));
         frame.render_widget(gauge, rows[1]);

@@ -44,7 +44,6 @@ pub fn render_login_modal(frame: &mut Frame, state: &AppState) {
         .constraints([
             Constraint::Min(10),   // Main panel
             Constraint::Length(3), // Live banner (status / error)
-            Constraint::Length(2), // Action keybinds footer
         ])
         .split(inner);
 
@@ -60,7 +59,6 @@ pub fn render_login_modal(frame: &mut Frame, state: &AppState) {
     }
 
     render_status_banner(frame, chunks[1], state);
-    render_footer_hints(frame, chunks[2], state);
 }
 
 fn render_anonymous_popup_prompt(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -322,6 +320,7 @@ fn render_status_banner(frame: &mut Frame, area: Rect, state: &AppState) {
     frame.render_widget(banner, area);
 }
 
+#[allow(dead_code)]
 fn render_footer_hints(frame: &mut Frame, area: Rect, state: &AppState) {
     let theme = state.base_theme();
     let hints = match state.login_ui.step {

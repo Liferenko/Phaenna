@@ -704,8 +704,7 @@ fn render_karaoke_theatre(
                     Paragraph::new(Span::styled(
                         pill,
                         Style::default()
-                            .fg(Color::Black)
-                            .bg(spotify_green)
+                            .fg(spotify_green)
                             .add_modifier(Modifier::BOLD),
                     )),
                     pr,
@@ -745,8 +744,7 @@ fn render_karaoke_theatre(
                     Paragraph::new(Span::styled(
                         pill,
                         Style::default()
-                            .fg(Color::Black)
-                            .bg(theme.accent)
+                            .fg(theme.accent)
                             .add_modifier(Modifier::BOLD),
                     )),
                     pr,
@@ -799,8 +797,7 @@ fn render_karaoke_theatre(
             top_spans.push(Span::styled(
                 fl,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(spotify_green)
+                    .fg(spotify_green)
                     .add_modifier(Modifier::BOLD),
             ));
         }
@@ -2037,7 +2034,7 @@ fn render_karaoke_setlist(
                 ));
                 let mut bx = row2.x + meta_w.max(6) as u16;
                 let max_rx = row2.x + row_w;
-                let pill_bg = Color::Rgb(42, 48, 62);
+                let pill_bg = Color::Reset;
                 push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "↑", KaraokeHit::MoveItemUp(idx), (Color::White, pill_bg));
                 push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "↓", KaraokeHit::MoveItemDown(idx), (Color::White, pill_bg));
                 push_stage_pill(&mut state.music.karaoke.hitboxes, &mut r2_spans, &mut bx, (row2.y, max_rx), "Mic", KaraokeHit::StartSingerPrompt(idx), (Color::Black, theme.accent));

@@ -736,8 +736,11 @@ local function portrait_path_for(idx)
 end
 
 local function advance_unique_card()
+    -- Step by 3 (coprime to 11) so mid-stream buffer stalls rotate through
+    -- fresh cards without colliding with sequential deck order.
+    local stride = (card_count > 3 and (card_count % 3 ~= 0)) and 3 or 1
     for step = 1, card_count do
-        local candidate = (card_idx + step) % card_count
+        local candidate = (card_idx + step * stride) % card_count
         if portrait_path_for(candidate) then
             card_idx = candidate
             return

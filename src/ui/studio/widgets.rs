@@ -143,8 +143,7 @@ pub fn studio_kv_row(
 
     let lbl_style = if highlighted {
         Style::default()
-            .fg(Color::Black)
-            .bg(theme.primary)
+            .fg(theme.primary)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme.text_dim)
@@ -680,8 +679,7 @@ pub fn render_bipolar_slider_range(
 
     let lbl_style = if focused {
         Style::default()
-            .fg(Color::Black)
-            .bg(theme.primary)
+            .fg(theme.primary)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme.text)

@@ -299,8 +299,7 @@ fn render_available(
             Span::styled(
                 " [Enter / u] Update Now ",
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(EMERALD)
+                    .fg(EMERALD)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw("   "),
@@ -364,7 +363,7 @@ fn render_downloading(
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(accent)),
         )
-        .gauge_style(Style::default().fg(accent).bg(Color::Rgb(30, 30, 45)))
+        .gauge_style(Style::default().fg(accent).bg(Color::Reset))
         .percent(clamped_pct as u16)
         .label(Span::styled(
             format!("{clamped_pct:.1}%"),
@@ -474,8 +473,7 @@ fn render_restart_required(
             Span::styled(
                 " [Enter] Exit Phaenna to Relaunch ",
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(EMERALD)
+                    .fg(EMERALD)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw("    "),
@@ -547,8 +545,7 @@ fn render_post_update_welcome(
         Paragraph::new(Line::from(vec![Span::styled(
             " [Enter / Space / Esc] Start Watching ",
             Style::default()
-                .fg(Color::Black)
-                .bg(EMERALD)
+                .fg(EMERALD)
                 .add_modifier(Modifier::BOLD),
         )]))
         .alignment(Alignment::Center),

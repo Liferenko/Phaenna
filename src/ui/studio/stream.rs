@@ -90,8 +90,7 @@ fn estimate_tier_mbps(q: Quality, ladder: Option<&ResolvedStreamLadder>) -> f64 
 fn pill_style(active: bool, bg: Color, idle_fg: Color) -> Style {
     if active {
         Style::default()
-            .fg(Color::Black)
-            .bg(bg)
+            .fg(bg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(idle_fg)
@@ -216,8 +215,7 @@ fn render_quality_player_pane(frame: &mut Frame, area: Rect, state: &mut AppStat
         let lbl = truncate_words(q.label(), name_budget);
         let st = if active && focused {
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         } else if active {
             Style::default()
@@ -472,8 +470,7 @@ fn render_quality_player_pane(frame: &mut Frame, area: Rect, state: &mut AppStat
         &[(
             "[Refresh Ladder (r)]".to_string(),
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.secondary)
+                .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
             PlayOptionsHit::RefreshStreamLadder,
         )],
@@ -973,8 +970,7 @@ fn render_network_shield_pane(frame: &mut Frame, area: Rect, state: &mut AppStat
             (
                 "[Enter Launch / Apply]".to_string(),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(52, 211, 153))
+                    .fg(Color::Rgb(52, 211, 153))
                     .add_modifier(Modifier::BOLD),
                 PlayOptionsHit::LaunchOrRelaunch,
             ),

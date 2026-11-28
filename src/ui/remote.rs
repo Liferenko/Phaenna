@@ -18,8 +18,7 @@ pub fn render_remote_modal(frame: &mut Frame, state: &AppState) {
         .title(Span::styled(
             " LAN MOBILE REMOTE COMPANION ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)

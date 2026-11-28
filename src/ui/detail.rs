@@ -308,13 +308,11 @@ pub fn render_detail_screen(frame: &mut Frame, state: &mut AppState, modal_rect:
                 Constraint::Length(hdr_h),
                 Constraint::Min(14),
                 Constraint::Length(1),
-                Constraint::Length(1),
             ]
         } else {
             vec![
                 Constraint::Length(hdr_h),
                 Constraint::Min(14),
-                Constraint::Length(1),
             ]
         })
         .split(area);
@@ -362,10 +360,8 @@ pub fn render_detail_screen(frame: &mut Frame, state: &mut AppState, modal_rect:
 
     if show_np {
         crate::ui::play_options::render_now_playing_bar(frame, rows[2], state);
-        render_footer_legend(frame, rows[3], state, &pal);
     } else {
         state.live_playback.now_playing_hitboxes.clear();
-        render_footer_legend(frame, rows[2], state, &pal);
     }
 }
 
@@ -459,8 +455,7 @@ fn render_header_bar(
         row1_spans.push(Span::styled(
             " NEW ",
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(52, 211, 153))
+                .fg(Color::Rgb(52, 211, 153))
                 .add_modifier(Modifier::BOLD),
         ));
         row1_spans.push(Span::raw(" "));
@@ -479,8 +474,7 @@ fn render_header_bar(
     row1_spans.push(Span::styled(
         uploader_pill.clone(),
         Style::default()
-            .fg(Color::Black)
-            .bg(pal.secondary)
+            .fg(pal.secondary)
             .add_modifier(Modifier::BOLD),
     ));
     if ch_x < inner.x + inner.width {
@@ -537,16 +531,14 @@ fn render_header_bar(
 
         let like_st = if state.detail_video_vote == VideoVote::Liked {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(52, 211, 153))
+                .fg(Color::Rgb(52, 211, 153))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(pal.text).add_modifier(Modifier::BOLD)
         };
         let dislike_st = if state.detail_video_vote == VideoVote::Disliked {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(248, 113, 113))
+                .fg(Color::Rgb(248, 113, 113))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(pal.text_dim)
@@ -559,8 +551,7 @@ fn render_header_bar(
                 "[ Play Space ]".to_string()
             },
             Style::default()
-                .fg(Color::Black)
-                .bg(pal.accent)
+                .fg(pal.accent)
                 .add_modifier(Modifier::BOLD),
             DetailHit::Play,
         )];
@@ -568,8 +559,7 @@ fn render_header_bar(
             buttons.push((
                 "[ From Start S ]".to_string(),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(56, 189, 248))
+                    .fg(Color::Rgb(56, 189, 248))
                     .add_modifier(Modifier::BOLD),
                 DetailHit::PlayLiveFromStart,
             ));
@@ -764,8 +754,7 @@ fn render_creator_card(
         Span::styled(
             ch_btn,
             Style::default()
-                .fg(Color::Black)
-                .bg(pal.secondary)
+                .fg(pal.secondary)
                 .add_modifier(Modifier::BOLD),
         ),
     ]);
@@ -821,8 +810,7 @@ fn render_engagement_card(
 
     let like_st = if state.detail_video_vote == VideoVote::Liked {
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Rgb(52, 211, 153))
+            .fg(Color::Rgb(52, 211, 153))
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default()
@@ -831,8 +819,7 @@ fn render_engagement_card(
     };
     let dislike_st = if state.detail_video_vote == VideoVote::Disliked {
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Rgb(248, 113, 113))
+            .fg(Color::Rgb(248, 113, 113))
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::Rgb(248, 113, 113))
@@ -1576,12 +1563,12 @@ fn render_comments_panel(
     let tr_sel_lbl = "[ t Translate ]";
 
     let top_st = if top_active {
-        Style::default().fg(Color::Black).bg(pal.primary).add_modifier(Modifier::BOLD)
+        Style::default().fg(pal.primary).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(pal.text_dim)
     };
     let new_st = if !top_active {
-        Style::default().fg(Color::Black).bg(pal.primary).add_modifier(Modifier::BOLD)
+        Style::default().fg(pal.primary).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(pal.text_dim)
     };
@@ -1641,8 +1628,7 @@ fn render_comments_panel(
         sort_spans.push(Span::styled(
             lang_pill,
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(56, 189, 248))
+                .fg(Color::Rgb(56, 189, 248))
                 .add_modifier(Modifier::BOLD),
         ));
     } else if left_used + lang_w < sort_area.width {
@@ -1656,8 +1642,7 @@ fn render_comments_panel(
         sort_spans.push(Span::styled(
             lang_pill,
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(56, 189, 248))
+                .fg(Color::Rgb(56, 189, 248))
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -1726,7 +1711,7 @@ fn render_comments_panel(
             selected_start_line = s_line;
         }
         let row_bg = if sel {
-            Color::Rgb(30, 36, 52)
+            Color::Reset
         } else {
             Color::Reset
         };
@@ -1779,8 +1764,7 @@ fn render_comments_panel(
             hdr_spans.push(Span::styled(
                 tag,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(52, 211, 153))
+                    .fg(Color::Rgb(52, 211, 153))
                     .add_modifier(Modifier::BOLD),
             ));
         } else if c.is_self {
@@ -1859,8 +1843,7 @@ fn render_comments_panel(
             hdr_spans.push(Span::styled(
                 rep_lbl,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(pal.accent)
+                    .fg(pal.accent)
                     .add_modifier(Modifier::BOLD),
             ));
 
@@ -1873,8 +1856,7 @@ fn render_comments_panel(
             hdr_spans.push(Span::styled(
                 tr_lbl,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(56, 189, 248))
+                    .fg(Color::Rgb(56, 189, 248))
                     .add_modifier(Modifier::BOLD),
             ));
         }
@@ -2142,6 +2124,7 @@ fn render_comments_panel(
     }
 }
 
+#[allow(dead_code)]
 fn render_footer_legend(frame: &mut Frame, area: Rect, state: &AppState, pal: &ThemePalette) {
     let enter_hint = match state.detail_focus_pane {
         1 => "[Enter] Play Chapter",

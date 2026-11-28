@@ -114,17 +114,8 @@ pub fn compute_grid_metrics_for_size(area: Rect, size_mode: GridCardSize) -> Gri
     let reserve_right: u16 = if scrollbar_x.is_some() { 2 } else { 1 };
     let usable_w = area.width.saturating_sub(1 + reserve_right).max(24);
 
-    let status_row_y = if area.height >= 12 {
-        Some(area.y + area.height - 1)
-    } else {
-        None
-    };
-    let avail_h = if status_row_y.is_some() {
-        area.height.saturating_sub(1)
-    } else {
-        area.height
-    }
-    .max(8);
+    let status_row_y = None;
+    let avail_h = area.height.max(8);
 
     let (visible_rows, card_height, best_gap, cols) = match size_mode {
         GridCardSize::CinemaLarge => {
@@ -450,12 +441,10 @@ fn render_shorts_filter_bar(frame: &mut Frame, bar_area: Rect, state: &AppState)
     };
 
     let active_st = Style::default()
-        .fg(Color::Black)
-        .bg(theme.accent)
+        .fg(theme.accent)
         .add_modifier(Modifier::BOLD);
     let idle_st = Style::default()
-        .fg(theme.text)
-        .bg(Color::Rgb(26, 30, 42));
+        .fg(theme.text_dim);
 
     let line = Line::from(vec![
         Span::styled(" Shorts Source: ", Style::default().fg(theme.text_dim)),
@@ -602,12 +591,11 @@ fn render_top_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
         } else if state.active_playback_video_id.is_some() {
             right_parts.push((
                 format!(
-                    " > {} ",
+                    " [▸ {}] ",
                     format_duration_secs(state.active_playback_pos as u64)
                 ),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.accent)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
                 false,
             ));
@@ -616,8 +604,7 @@ fn render_top_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
             right_parts.push((
                 format!(" [U] Update: {} ", info.latest_version),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(52, 211, 153))
+                    .fg(Color::Rgb(52, 211, 153))
                     .add_modifier(Modifier::BOLD),
                 true,
             ));
@@ -663,27 +650,28 @@ fn render_top_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // Row 1: Primary Navigation Strip (PHAENNA + all category tabs unobstructed)
     let mut spans = vec![
         Span::styled(
-            " PHAENNA ",
+            "◈ PHAENNA",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" "),
+        Span::raw("  "),
     ];
 
     for (idx, (cat, items)) in state.categories.iter().enumerate() {
         let active = idx == state.active_category;
-        let label = top_bar_cat_label(*cat, items.len());
+        let raw_label = top_bar_cat_label(*cat, items.len());
+        let label = if active {
+            format!("[{}]", raw_label.trim())
+        } else {
+            raw_label
+        };
         let st = if active {
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.secondary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default()
-                .fg(theme.text_dim)
-                .bg(Color::Rgb(24, 28, 38))
+            Style::default().fg(theme.text_dim)
         };
         spans.push(Span::styled(label, st));
         spans.push(Span::raw(" "));
@@ -799,43 +787,39 @@ fn render_hero_stage(
         (None, None) => String::new(),
     };
 
-    let mut badge_offset_x: u16 = format!(" {active_cat_label} ").chars().count() as u16 + 1;
+    let mut badge_offset_x: u16 = format!("[{active_cat_label}]").chars().count() as u16 + 1;
     let mut badges = vec![
         Span::styled(
-            format!(" {active_cat_label} "),
+            format!("[{active_cat_label}]"),
             Style::default()
-                .fg(Color::Black)
-                .bg(pal.primary)
+                .fg(pal.primary)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
     ];
     if video.is_new_release(now_unix) {
         badges.push(Span::styled(
-            " NEW ",
+            "[NEW]",
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(52, 211, 153))
+                .fg(Color::Rgb(52, 211, 153))
                 .add_modifier(Modifier::BOLD),
         ));
         badges.push(Span::raw(" "));
         badge_offset_x += 6;
     }
-    let ch_pill = format!(" {} > ", video.display_uploader());
+    let ch_pill = format!("{} >", video.display_uploader());
     let ch_pill_w = ch_pill.chars().count() as u16;
     badges.push(Span::styled(
         ch_pill,
         Style::default()
-            .fg(Color::Black)
-            .bg(pal.secondary)
-            .add_modifier(Modifier::BOLD),
+            .fg(pal.secondary)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
     ));
     badges.push(Span::raw(" "));
     badges.push(Span::styled(
-        format!(" {} ", video.display_duration()),
+        format!("[{}]", video.display_duration()),
         Style::default()
-            .fg(Color::Black)
-            .bg(pal.accent)
+            .fg(pal.accent)
             .add_modifier(Modifier::BOLD),
     ));
     if !telemetry_str.is_empty() {
@@ -1105,11 +1089,7 @@ fn render_continue_watching_deck(
         } else {
             base_theme
         };
-        let row_bg = if sel {
-            Color::Rgb(28, 34, 48)
-        } else {
-            Color::Reset
-        };
+        let row_bg = Color::Reset;
 
         let meta = state.continue_watching_meta.get(v.clean_id());
         let prog = state
@@ -1431,7 +1411,17 @@ fn render_video_grid(
             *base_theme
         };
 
-        let card_inner = card_rect;
+        let card_inner = if focused && card_rect.width >= 6 && card_rect.height >= 6 {
+            let blk = Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(card_pal.primary));
+            let inner = blk.inner(card_rect);
+            frame.render_widget(blk, card_rect);
+            inner
+        } else {
+            card_rect
+        };
 
         let meta_h: u16 = if card_inner.height >= 14 {
             4
@@ -1451,7 +1441,7 @@ fn render_video_grid(
             render_thumbnail_cover(frame, card_chunks[0], &vid_id, state, "...");
         }
 
-        let focus_bar_w = if focused { 2 } else { 0 };
+        let focus_bar_w = 0usize;
         let now_unix = now_unix_home();
         let inner_w = (card_chunks[1].width as usize).saturating_sub(focus_bar_w);
         let is_new = v.is_new_release(now_unix);
@@ -1498,25 +1488,9 @@ fn render_video_grid(
             (String::new(), card_pal.text_dim)
         };
 
-        let meta_bg = if focused {
-            Color::Rgb(24, 28, 42)
-        } else {
-            Color::Reset
-        };
+        let meta_bg = Color::Reset;
         let focus_prefix = |line_spans: Vec<Span<'static>>| -> Line<'static> {
-            if focused {
-                let mut out = vec![Span::styled(
-                    "▌ ",
-                    Style::default()
-                        .fg(card_pal.primary)
-                        .bg(meta_bg)
-                        .add_modifier(Modifier::BOLD),
-                )];
-                out.extend(line_spans);
-                Line::from(out)
-            } else {
-                Line::from(line_spans)
-            }
+            Line::from(line_spans)
         };
 
         let mut meta_lines = if meta_h >= 4 {
@@ -1564,11 +1538,10 @@ fn render_video_grid(
             uploader_spans.push(Span::styled(
                 "NEW",
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(52, 211, 153))
+                    .fg(Color::Rgb(52, 211, 153))
                     .add_modifier(Modifier::BOLD),
             ));
-            uploader_spans.push(Span::styled(" ", Style::default().bg(meta_bg)));
+            uploader_spans.push(Span::styled(" ", Style::default()));
         }
         uploader_spans.push(Span::styled(
             uploader_str,
@@ -1627,8 +1600,7 @@ fn render_video_grid(
                 row3.push(Span::styled(
                     "[NEW]",
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Rgb(52, 211, 153))
+                        .fg(Color::Rgb(52, 211, 153))
                         .add_modifier(Modifier::BOLD),
                 ));
                 row3.push(Span::styled(" ", Style::default().bg(meta_bg)));
@@ -1753,8 +1725,7 @@ pub fn render_filter_modal(frame: &mut Frame, state: &AppState) {
         .title(Span::styled(
             " FILTER & SORT WORKSPACE ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -1782,7 +1753,7 @@ pub fn render_filter_modal(frame: &mut Frame, state: &AppState) {
             let active = *cf == state.content_filter;
             let cursor = state.filter_modal_section == 0 && state.filter_modal_option == i;
             let st = if cursor {
-                Style::default().fg(Color::Black).bg(theme.primary).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme.primary).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             } else if active {
                 Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)
             } else {
@@ -1819,7 +1790,7 @@ pub fn render_filter_modal(frame: &mut Frame, state: &AppState) {
             let active = *s == state.sort_order;
             let cursor = state.filter_modal_section == 1 && state.filter_modal_option == i;
             let st = if cursor {
-                Style::default().fg(Color::Black).bg(theme.secondary).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme.secondary).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             } else if active {
                 Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)
             } else {
@@ -1850,7 +1821,7 @@ pub fn render_filter_modal(frame: &mut Frame, state: &AppState) {
             let active = *ss == state.shorts_source;
             let cursor = state.filter_modal_section == 2 && state.filter_modal_option == i;
             let st = if cursor {
-                Style::default().fg(Color::Black).bg(theme.accent).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             } else if active {
                 Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)
             } else {

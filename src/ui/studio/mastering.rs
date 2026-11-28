@@ -373,8 +373,7 @@ fn render_mode_shaders_pane(frame: &mut Frame, area: Rect, state: &mut AppState)
                 lbl,
                 if active {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(col)
+                        .fg(col)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text_dim)
@@ -437,8 +436,7 @@ fn render_mode_shaders_pane(frame: &mut Frame, area: Rect, state: &mut AppState)
                 format!("[{}]", cp.short_label()),
                 if active {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.accent)
+                        .fg(theme.accent)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.secondary)
@@ -464,8 +462,7 @@ fn render_mode_shaders_pane(frame: &mut Frame, area: Rect, state: &mut AppState)
                     format!("[{}]", cp.short_label()),
                     if active {
                         Style::default()
-                            .fg(Color::Black)
-                            .bg(theme.accent)
+                            .fg(theme.accent)
                             .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.text)
@@ -566,8 +563,7 @@ fn render_mode_shaders_pane(frame: &mut Frame, area: Rect, state: &mut AppState)
                 format!(" {} {name:<name_w$}", if active { ">" } else { " " }),
                 if active {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.primary)
+                        .fg(theme.primary)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text)

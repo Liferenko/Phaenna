@@ -84,24 +84,21 @@ pub fn render_search_modal(frame: &mut Frame, state: &mut AppState) {
             Span::styled(
                 " PHAENNA SEARCH STUDIO ",
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.primary)
+                    .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
             Span::styled(
                 format!(" {} ", state.search_scope.label()),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.secondary)
+                    .fg(theme.secondary)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
             Span::styled(
                 format!(" {} ", mode_badge),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(56, 189, 248))
+                    .fg(Color::Rgb(56, 189, 248))
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
@@ -109,7 +106,7 @@ pub fn render_search_modal(frame: &mut Frame, state: &mut AppState) {
                 format!(" {} ", stats_badge),
                 Style::default()
                     .fg(theme.accent)
-                    .bg(Color::Rgb(24, 28, 40))
+                    .bg(Color::Reset)
                     .add_modifier(Modifier::BOLD),
             ),
         ]))
@@ -130,7 +127,6 @@ pub fn render_search_modal(frame: &mut Frame, state: &mut AppState) {
             Constraint::Length(1), // 1: Did-you-mean / Suggestion / Recent chips
             Constraint::Length(2), // 2: Clean 2-row filter ribbon
             Constraint::Min(8),    // 3: Spotlight + Results canvas
-            Constraint::Length(1), // 4: Footer controls
         ])
         .split(inner);
 
@@ -185,27 +181,6 @@ pub fn render_search_modal(frame: &mut Frame, state: &mut AppState) {
             render_search_split(frame, body_area, state, &combined, now_unix, &theme);
         }
     }
-
-    // 4. Footer Keybindings
-    let footer_hints = Line::from(vec![
-        Span::styled(
-            if state.search_focus == SearchFocus::Query {
-                " [↓] Browse "
-            } else {
-                " [/] Query "
-            },
-            Style::default().fg(theme.primary).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("· [←→↑↓] Navigate ", Style::default().fg(theme.text)),
-        Span::styled("· [Enter] Search/Detail ", Style::default().fg(Color::Rgb(56, 189, 248))),
-        Span::styled("· [^v] Grid/Split ", Style::default().fg(theme.secondary)),
-        Span::styled("· [R] Retry Art ", Style::default().fg(theme.accent)),
-        Span::styled("· [Esc] Back", Style::default().fg(theme.text_dim)),
-    ]);
-    frame.render_widget(
-        Paragraph::new(footer_hints).alignment(Alignment::Center),
-        padded[4],
-    );
 }
 
 fn render_query_bar(
@@ -301,8 +276,7 @@ fn render_query_bar(
         &mut right_pills,
         "[↵ Search]".to_string(),
         Style::default()
-            .fg(Color::Black)
-            .bg(theme.primary)
+            .fg(theme.primary)
             .add_modifier(Modifier::BOLD),
         Some(SearchHit::ExecuteQueryNow),
     );
@@ -310,7 +284,7 @@ fn render_query_bar(
         push_pill(
             &mut right_pills,
             "[Esc]".to_string(),
-            Style::default().fg(theme.text_dim).bg(Color::Rgb(24, 28, 40)),
+            Style::default().fg(theme.text_dim).bg(Color::Reset),
             Some(SearchHit::CloseSearch),
         );
     }
@@ -334,8 +308,7 @@ fn render_chips_bar(
             &mut chips,
             format!("[{corr}]"),
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(251, 191, 36))
+                .fg(Color::Rgb(251, 191, 36))
                 .add_modifier(Modifier::BOLD),
             Some(SearchHit::ApplySuggestion(corr.clone())),
         );
@@ -362,7 +335,7 @@ fn render_chips_bar(
                 format!("[{sug}]"),
                 Style::default()
                     .fg(Color::Rgb(56, 189, 248))
-                    .bg(Color::Rgb(24, 28, 40)),
+                    .bg(Color::Reset),
                 Some(SearchHit::ApplySuggestion(sug.clone())),
             );
         }
@@ -383,16 +356,13 @@ fn render_filter_ribbon(
         .split(area);
 
     let active_pill = Style::default()
-        .fg(Color::Black)
-        .bg(theme.primary)
+        .fg(theme.primary)
         .add_modifier(Modifier::BOLD);
     let accent_pill = Style::default()
-        .fg(Color::Black)
-        .bg(theme.accent)
+        .fg(theme.accent)
         .add_modifier(Modifier::BOLD);
     let green_pill = Style::default()
-        .fg(Color::Black)
-        .bg(Color::Rgb(52, 211, 153))
+        .fg(Color::Rgb(52, 211, 153))
         .add_modifier(Modifier::BOLD);
     let idle_pill = Style::default().fg(theme.text_dim);
 
@@ -464,8 +434,7 @@ fn render_filter_ribbon(
         "[⊞ Grid]".to_string(),
         if state.search_view_mode == SearchViewMode::Grid {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(56, 189, 248))
+                .fg(Color::Rgb(56, 189, 248))
                 .add_modifier(Modifier::BOLD)
         } else {
             idle_pill
@@ -477,8 +446,7 @@ fn render_filter_ribbon(
         "[☰ Split]".to_string(),
         if state.search_view_mode == SearchViewMode::Split {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(56, 189, 248))
+                .fg(Color::Rgb(56, 189, 248))
                 .add_modifier(Modifier::BOLD)
         } else {
             idle_pill
@@ -532,8 +500,7 @@ fn render_direct_url_banner(
         &mut pills,
         "[Open Detail (Enter)]".to_string(),
         Style::default()
-            .fg(Color::Black)
-            .bg(theme.primary)
+            .fg(theme.primary)
             .add_modifier(Modifier::BOLD),
         Some(SearchHit::DirectJumpDetail(vid.to_string())),
     );
@@ -541,8 +508,7 @@ fn render_direct_url_banner(
         &mut pills,
         "[Stream Now]".to_string(),
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Rgb(52, 211, 153))
+            .fg(Color::Rgb(52, 211, 153))
             .add_modifier(Modifier::BOLD),
         Some(SearchHit::DirectJumpPlay(vid.to_string())),
     );
@@ -603,8 +569,7 @@ fn render_channel_spotlight(
         &mut pills,
         "[Open Channel]".to_string(),
         Style::default()
-            .fg(Color::Black)
-            .bg(theme.secondary)
+            .fg(theme.secondary)
             .add_modifier(Modifier::BOLD),
         Some(SearchHit::OpenSpotlightChannel(0)),
     );
@@ -613,7 +578,7 @@ fn render_channel_spotlight(
         "[Filter @]".to_string(),
         Style::default()
             .fg(theme.accent)
-            .bg(Color::Rgb(24, 28, 40)),
+            .bg(Color::Reset),
         Some(SearchHit::FilterByChannel(filter_key)),
     );
     render_pill_strip(frame, inner, pills, &mut state.search_hitboxes);
@@ -919,37 +884,37 @@ fn render_search_grid(
                 push_pill(
                     &mut action_pills,
                     "[Detail (Enter)]".to_string(),
-                    Style::default().fg(Color::Black).bg(pal.primary).add_modifier(Modifier::BOLD),
+                    Style::default().fg(pal.primary).add_modifier(Modifier::BOLD),
                     Some(SearchHit::ActionDetail),
                 );
                 push_pill(
                     &mut action_pills,
                     "[Play (^p)]".to_string(),
-                    Style::default().fg(Color::Black).bg(Color::Rgb(52, 211, 153)).add_modifier(Modifier::BOLD),
+                    Style::default().fg(Color::Rgb(52, 211, 153)).add_modifier(Modifier::BOLD),
                     Some(SearchHit::ActionPlay),
                 );
                 push_pill(
                     &mut action_pills,
                     "[+Queue (^a)]".to_string(),
-                    Style::default().fg(pal.secondary).bg(Color::Rgb(24, 28, 40)),
+                    Style::default().fg(pal.secondary).bg(Color::Reset),
                     Some(SearchHit::ActionPinCw),
                 );
                 push_pill(
                     &mut action_pills,
                     "[+WL (^l)]".to_string(),
-                    Style::default().fg(Color::Rgb(251, 191, 36)).bg(Color::Rgb(24, 28, 40)),
+                    Style::default().fg(Color::Rgb(251, 191, 36)).bg(Color::Reset),
                     Some(SearchHit::ActionWatchLater),
                 );
                 push_pill(
                     &mut action_pills,
                     "[Channel (^o)]".to_string(),
-                    Style::default().fg(pal.text).bg(Color::Rgb(24, 28, 40)),
+                    Style::default().fg(pal.text).bg(Color::Reset),
                     Some(SearchHit::ActionChannel),
                 );
                 push_pill(
                     &mut action_pills,
                     "[Retry Art (R)]".to_string(),
-                    Style::default().fg(pal.accent).bg(Color::Rgb(24, 28, 40)),
+                    Style::default().fg(pal.accent).bg(Color::Reset),
                     Some(SearchHit::RetryThumbs),
                 );
                 if let Some(ref snip) = sel.search_snippet {
@@ -1040,7 +1005,7 @@ fn render_search_split(
         let row_rect = Rect::new(list_inner.x, y, list_inner.width, row_h as u16);
         let is_sel = idx == cur;
         let row_bg = if is_sel {
-            Color::Rgb(30, 36, 52)
+            Color::Reset
         } else {
             Color::Reset
         };
@@ -1149,40 +1114,39 @@ fn render_search_split(
     push_pill(
         &mut actions,
         "[Detail]".to_string(),
-        Style::default().fg(Color::Black).bg(theme.primary).add_modifier(Modifier::BOLD),
+        Style::default().fg(theme.primary).add_modifier(Modifier::BOLD),
         Some(SearchHit::ActionDetail),
     );
     push_pill(
         &mut actions,
         "[Play(^p)]".to_string(),
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Rgb(52, 211, 153))
+            .fg(Color::Rgb(52, 211, 153))
             .add_modifier(Modifier::BOLD),
         Some(SearchHit::ActionPlay),
     );
     push_pill(
         &mut actions,
         "[+Queue]".to_string(),
-        Style::default().fg(theme.secondary).bg(Color::Rgb(24, 28, 40)),
+        Style::default().fg(theme.secondary).bg(Color::Reset),
         Some(SearchHit::ActionPinCw),
     );
     push_pill(
         &mut actions,
         "[+WL]".to_string(),
-        Style::default().fg(Color::Rgb(251, 191, 36)).bg(Color::Rgb(24, 28, 40)),
+        Style::default().fg(Color::Rgb(251, 191, 36)).bg(Color::Reset),
         Some(SearchHit::ActionWatchLater),
     );
     push_pill(
         &mut actions,
         "[Channel]".to_string(),
-        Style::default().fg(theme.text).bg(Color::Rgb(24, 28, 40)),
+        Style::default().fg(theme.text).bg(Color::Reset),
         Some(SearchHit::ActionChannel),
     );
     push_pill(
         &mut actions,
         "[Retry(R)]".to_string(),
-        Style::default().fg(theme.accent).bg(Color::Rgb(24, 28, 40)),
+        Style::default().fg(theme.accent).bg(Color::Reset),
         Some(SearchHit::RetryThumbs),
     );
     render_pill_strip(frame, right_split[1], actions, &mut state.search_hitboxes);

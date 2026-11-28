@@ -3,8 +3,9 @@
 //! initial launch and every mid-video buffer event cycle cleanly through all 11 unique cards.
 
 use image::{imageops, Rgba, RgbaImage};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Side length in pixels for each square Y2K portrait overlay (`460x460` BGRA).
 pub const Y2K_PORTRAIT_DIM: u32 = 460;
@@ -67,28 +68,140 @@ const Y2K_ASSETS: [(&[u8], [u8; 3], &str); 11] = [
     ),
 ];
 
-static LOADING_VARIANT_SEQ: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct LoadingDeckState {
+    remaining: Vec<usize>,
+    last_shown: Option<usize>,
+}
+
+static DECK_LOCK: Mutex<Option<LoadingDeckState>> = Mutex::new(None);
 
 /// Total number of bundled Y2K anime showcase portraits.
 pub const Y2K_ART_COUNT: usize = Y2K_ASSETS.len();
 
-/// Returns the next Y2K loading card variant index (`0..11`), rotating on every launch.
-pub fn next_loading_variant_index() -> usize {
-    let cur = LOADING_VARIANT_SEQ.load(Ordering::Relaxed);
-    if cur == usize::MAX {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as usize)
-            .unwrap_or(0)
-            % Y2K_ASSETS.len();
-        let _ = LOADING_VARIANT_SEQ.compare_exchange(
-            usize::MAX,
-            seed,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        );
+fn deck_state_path() -> PathBuf {
+    crate::config::Config::cache_dir()
+        .map(|d| d.join("loading").join("deck_state.json"))
+        .unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join("phaenna-loading")
+                .join("deck_state.json")
+        })
+}
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn build_shuffled_deck(count: usize, last_shown: Option<usize>, seed: u64) -> Vec<usize> {
+    let mut deck: Vec<usize> = (0..count).collect();
+    if count <= 1 {
+        return deck;
     }
-    LOADING_VARIANT_SEQ.fetch_add(1, Ordering::Relaxed) % Y2K_ASSETS.len()
+    let mut rng = seed ^ 0xA5A5_5A5A_1234_5678;
+    for i in (1..deck.len()).rev() {
+        let j = (splitmix64_next(&mut rng) as usize) % (i + 1);
+        deck.swap(i, j);
+    }
+    // We pop from the back of `remaining`, so ensure the very first card drawn
+    // (`deck.last()`) is never identical to `last_shown`.
+    if let Some(prev) = last_shown {
+        if deck.last().copied() == Some(prev) {
+            let swap_idx = (splitmix64_next(&mut rng) as usize) % (deck.len() - 1);
+            let last_idx = deck.len() - 1;
+            deck.swap(swap_idx, last_idx);
+        }
+    }
+    deck
+}
+
+fn draw_from_deck_file(path: &Path, count: usize, seed: u64) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let mut st: LoadingDeckState = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    // Sanitize against stale/out-of-range or duplicate entries.
+    let mut seen = vec![false; count];
+    st.remaining.retain(|&idx| {
+        if idx < count && !seen[idx] {
+            seen[idx] = true;
+            true
+        } else {
+            false
+        }
+    });
+
+    if st.remaining.is_empty() {
+        st.remaining = build_shuffled_deck(count, st.last_shown, seed);
+    }
+    let next = st.remaining.pop().unwrap_or(0);
+    st.last_shown = Some(next);
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(&st) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+    next
+}
+
+/// Returns the next Y2K loading card variant index (`0..11`) from a persisted Fisher-Yates
+/// no-repeat shuffle bag so every single card is shown once before any card can repeat—
+/// even across application restarts.
+pub fn next_loading_variant_index() -> usize {
+    let mut guard = DECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = deck_state_path();
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x5EED_CAFE)
+        ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B1);
+
+    let st = guard.get_or_insert_with(|| {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    });
+
+    let mut seen = [false; Y2K_ART_COUNT];
+    st.remaining.retain(|&idx| {
+        if idx < Y2K_ART_COUNT && !seen[idx] {
+            seen[idx] = true;
+            true
+        } else {
+            false
+        }
+    });
+
+    if st.remaining.is_empty() {
+        st.remaining = build_shuffled_deck(Y2K_ART_COUNT, st.last_shown, seed);
+    }
+    let next = st.remaining.pop().unwrap_or(0);
+    st.last_shown = Some(next);
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(st) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+    next
 }
 
 /// Ensures all 11 unique `460x460` premultiplied BGRA Y2K anime portraits exist in cache
@@ -221,12 +334,29 @@ mod tests {
 
     #[test]
     fn test_next_loading_variant_cycles_all_eleven_themes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "phaenna-deck-test-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
         let mut seen = Vec::new();
-        for _ in 0..Y2K_ASSETS.len() {
-            seen.push(next_loading_variant_index());
+        for i in 0..Y2K_ASSETS.len() {
+            seen.push(draw_from_deck_file(&tmp, Y2K_ASSETS.len(), 1000 + i as u64));
         }
+        let last_of_first_bag = *seen.last().unwrap();
         seen.sort();
         assert_eq!(seen, (0..Y2K_ASSETS.len()).collect::<Vec<_>>());
+
+        // Second bag after reshuffle must never repeat the last card of the previous bag
+        // and must again exhaust all 11 unique cards.
+        let mut bag2 = Vec::new();
+        for i in 0..Y2K_ASSETS.len() {
+            bag2.push(draw_from_deck_file(&tmp, Y2K_ASSETS.len(), 9999 + i as u64));
+        }
+        assert_ne!(bag2[0], last_of_first_bag);
+        bag2.sort();
+        assert_eq!(bag2, (0..Y2K_ASSETS.len()).collect::<Vec<_>>());
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

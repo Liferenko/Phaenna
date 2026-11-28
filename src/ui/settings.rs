@@ -5,7 +5,7 @@ use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
     Frame,
@@ -339,8 +339,7 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
         .title(Span::styled(
             " PHAENNA — FUZZY COMMAND HUB & SETTINGS ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -403,8 +402,7 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
         let is_sel = idx == cursor;
         let row_style = if is_sel {
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.text)

@@ -80,13 +80,13 @@ pub fn render_now_playing_bar(frame: &mut Frame, area: Rect, state: &mut AppStat
         )
     };
 
-    let bg = Color::Rgb(18, 22, 32);
+    let bg = Color::Reset;
     let mut spans: Vec<(String, Style, Option<NowPlayingHit>)> = vec![
         (
-            if is_live_str { " LIVE " } else { " PLAY " }.to_string(),
+            if is_live_str { "[LIVE]" } else { "[PLAY]" }.to_string(),
             Style::default()
-                .fg(Color::Black)
-                .bg(if is_live_str { Color::Rgb(248, 113, 113) } else { Color::Rgb(52, 211, 153) })
+                .fg(if is_live_str { Color::Rgb(248, 113, 113) } else { Color::Rgb(52, 211, 153) })
+                .bg(bg)
                 .add_modifier(Modifier::BOLD),
             Some(NowPlayingHit::OpenStudio),
         ),
@@ -115,8 +115,8 @@ pub fn render_now_playing_bar(frame: &mut Frame, area: Rect, state: &mut AppStat
         (
             dub_lbl,
             Style::default()
-                .fg(Color::Black)
-                .bg(if state.config.dub_preference.is_dub_on() { Color::Rgb(251, 191, 36) } else { theme.accent })
+                .fg(if state.config.dub_preference.is_dub_on() { Color::Rgb(251, 191, 36) } else { theme.accent })
+                .bg(bg)
                 .add_modifier(Modifier::BOLD),
             Some(NowPlayingHit::ToggleDub),
         ),

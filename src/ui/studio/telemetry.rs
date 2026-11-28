@@ -45,8 +45,7 @@ pub fn render_telemetry_page(frame: &mut Frame, area: Rect, state: &mut AppState
 fn pill_style(active: bool, bg: Color, idle_fg: Color) -> Style {
     if active {
         Style::default()
-            .fg(Color::Black)
-            .bg(bg)
+            .fg(bg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(idle_fg)
@@ -590,8 +589,7 @@ fn render_live_dvr_and_events(frame: &mut Frame, area: Rect, state: &mut AppStat
         (
             "[E Live Edge]".to_string(),
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Rgb(52, 211, 153))
+                .fg(Color::Rgb(52, 211, 153))
                 .add_modifier(Modifier::BOLD),
             PlayOptionsHit::JumpToLiveEdge,
         ),

@@ -47,8 +47,7 @@ fn parse_hex_color(hex: &str, fallback: Color) -> Color {
 fn pill_style(active: bool, bg: Color, idle_fg: Color) -> Style {
     if active {
         Style::default()
-            .fg(Color::Black)
-            .bg(bg)
+            .fg(bg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(idle_fg)
@@ -251,8 +250,7 @@ fn render_subtitles_preview_pane(frame: &mut Frame, area: Rect, state: &mut AppS
                 format!(" {} {lbl:<max_w$} ", if active { ">" } else { " " }),
                 if active {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.primary)
+                        .fg(theme.primary)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text)
@@ -408,8 +406,7 @@ fn render_subtitles_preview_pane(frame: &mut Frame, area: Rect, state: &mut AppS
                 format!("[{lbl}]"),
                 if active {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(fg)
+                        .fg(fg)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(fg)
@@ -446,7 +443,7 @@ fn render_subtitles_preview_pane(frame: &mut Frame, area: Rect, state: &mut AppS
             .fg(if sub_on { fg_col } else { theme.text_dim })
             .add_modifier(Modifier::BOLD);
         if st_cfg.backdrop_opacity > 0.05 {
-            text_style = text_style.bg(Color::Rgb(16, 18, 24));
+            text_style = text_style.bg(Color::Reset);
         }
         let mut preview_lines = Vec::new();
         if !sub_on && prev_inner.height >= 3 {
@@ -900,8 +897,7 @@ fn render_adblock_shield_pane(frame: &mut Frame, area: Rect, state: &mut AppStat
                         txt,
                         if selected {
                             Style::default()
-                                .fg(Color::Black)
-                                .bg(theme.primary)
+                                .fg(theme.primary)
                                 .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(sponsor_color(&seg.category))
@@ -950,8 +946,7 @@ fn render_adblock_shield_pane(frame: &mut Frame, area: Rect, state: &mut AppStat
                         txt,
                         if selected {
                             Style::default()
-                                .fg(Color::Black)
-                                .bg(theme.primary)
+                                .fg(theme.primary)
                                 .add_modifier(Modifier::BOLD)
                         } else if is_playing {
                             Style::default()

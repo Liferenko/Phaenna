@@ -343,8 +343,7 @@ fn render_spotify_sidebar(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .push((row_rect, MusicHit::SelectSection(sec)));
         let st = if active {
             Style::default()
-                .fg(Color::Black)
-                .bg(spotify_green)
+                .fg(spotify_green)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
@@ -641,8 +640,7 @@ fn render_stage_header(frame: &mut Frame, area: Rect, state: &mut AppState, show
         spans.push(Span::styled(
             back_lbl,
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.accent)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::raw(" "));
@@ -745,8 +743,7 @@ fn render_stage_header(frame: &mut Frame, area: Rect, state: &mut AppState, show
             ));
             let st = if active {
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(30, 215, 96))
+                    .fg(Color::Rgb(30, 215, 96))
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -1266,8 +1263,7 @@ fn render_right_drawer_tabs(
         let is_active = state.music.right_tab == tab;
         let st = if is_active {
             Style::default()
-                .fg(Color::Black)
-                .bg(active_bg)
+                .fg(active_bg)
                 .add_modifier(Modifier::BOLD)
         } else if tab == YtmRightPaneTab::Info && is_preview {
             Style::default()
@@ -1437,11 +1433,16 @@ fn render_info_action_pills(
                 .music
                 .hitboxes
                 .push((Rect::new(bx, y, actual_w, 1), pill.hit));
+            let ink = if pill.fg == Color::Black && pill.bg != Color::Reset {
+                pill.bg
+            } else {
+                pill.fg
+            };
             spans.push(Span::styled(
                 shown,
                 Style::default()
-                    .fg(pill.fg)
-                    .bg(pill.bg)
+                    .fg(ink)
+                    .bg(Color::Reset)
                     .add_modifier(Modifier::BOLD),
             ));
             bx += actual_w;
@@ -2212,8 +2213,7 @@ fn render_up_next_list(
             sub_spans.push(Span::styled(
                 live_lbl,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.accent)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ));
         }
@@ -2576,8 +2576,7 @@ fn render_lyrics_view(
             sub_spans.push(Span::styled(
                 fl_lbl,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(spotify_green)
+                    .fg(spotify_green)
                     .add_modifier(Modifier::BOLD),
             ));
         }
@@ -3160,8 +3159,7 @@ pub fn render_album_popup_modal(frame: &mut Frame, state: &mut AppState) {
         nav_spans.push(Span::styled(
             b_lbl,
             Style::default()
-                .fg(Color::Black)
-                .bg(pal.accent)
+                .fg(pal.accent)
                 .add_modifier(Modifier::BOLD),
         ));
         nav_spans.push(Span::raw(" "));
@@ -3194,23 +3192,18 @@ pub fn render_album_popup_modal(frame: &mut Frame, state: &mut AppState) {
         dr_lbl,
         Style::default()
             .fg(if state.music.album_popup.drawer_open {
-                Color::Black
+                spotify_green
             } else {
                 pal.text_dim
             })
-            .bg(if state.music.album_popup.drawer_open {
-                spotify_green
-            } else {
-                Color::Reset
-            })
+            .bg(Color::Reset)
             .add_modifier(Modifier::BOLD),
     ));
     nav_spans.push(Span::raw(" "));
     nav_spans.push(Span::styled(
         close_lbl,
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Rgb(190, 80, 95))
+            .fg(Color::Rgb(190, 80, 95))
             .add_modifier(Modifier::BOLD),
     ));
     frame.render_widget(Paragraph::new(Line::from(nav_spans)), nav);
@@ -3420,8 +3413,7 @@ pub fn render_album_popup_modal(frame: &mut Frame, state: &mut AppState) {
                     .push((Rect::new(tx, tab_bar.y, w, 1), YtmAlbumPopupHit::SelectArtistTab(tab)));
                 let st = if active {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(spotify_green)
+                        .fg(spotify_green)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(pal.text_dim).bg(Color::Reset)
@@ -3555,8 +3547,7 @@ pub fn render_album_popup_modal(frame: &mut Frame, state: &mut AppState) {
                         spans.push(Span::styled(
                             m_lbl,
                             Style::default()
-                                .fg(Color::Black)
-                                .bg(pal.accent)
+                                .fg(pal.accent)
                                 .add_modifier(Modifier::BOLD),
                         ));
                     }
@@ -3911,8 +3902,7 @@ pub fn render_album_popup_modal(frame: &mut Frame, state: &mut AppState) {
                     r0_spans.push(Span::styled(
                         prim_lbl,
                         Style::default()
-                            .fg(Color::Black)
-                            .bg(spotify_green)
+                            .fg(spotify_green)
                             .add_modifier(Modifier::BOLD),
                     ));
                     ax += pw + 1;
@@ -4069,8 +4059,7 @@ pub fn render_music_settings_modal(frame: &mut Frame, state: &mut AppState) {
             Span::styled(
                 eq_btn_lbl,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(spotify_green)
+                    .fg(spotify_green)
                     .add_modifier(Modifier::BOLD),
             ),
         ])),
@@ -4223,8 +4212,7 @@ pub fn render_music_eq_modal(frame: &mut Frame, state: &mut AppState) {
     let pill_st = |on: bool, col: Color| -> Style {
         if on {
             Style::default()
-                .fg(Color::Black)
-                .bg(col)
+                .fg(col)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.text_dim).bg(Color::Reset)
@@ -4266,13 +4254,11 @@ pub fn render_music_eq_modal(frame: &mut Frame, state: &mut AppState) {
                 format!("[{dd_arrow} {active_dd_name}]"),
                 if dropdown_open {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(theme.accent)
+                        .fg(theme.accent)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(spotify_green)
+                        .fg(spotify_green)
                         .add_modifier(Modifier::BOLD)
                 },
                 Some(MusicEqHit::ToggleDropdown),
@@ -4280,8 +4266,7 @@ pub fn render_music_eq_modal(frame: &mut Frame, state: &mut AppState) {
             (
                 "[+] Save As".to_string(),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.accent)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
                 Some(MusicEqHit::StartSavePrompt),
             ),
@@ -4546,7 +4531,7 @@ pub fn render_music_eq_modal(frame: &mut Frame, state: &mut AppState) {
                     .fg(spotify_green)
                     .add_modifier(Modifier::BOLD),
             ))
-            .style(Style::default().bg(Color::Rgb(16, 19, 27)));
+            .style(Style::default().bg(Color::Reset));
         let dd_inner = dd_blk.inner(dd_rect);
         frame.render_widget(dd_blk, dd_rect);
 
@@ -4602,11 +4587,7 @@ pub fn render_music_eq_modal(frame: &mut Frame, state: &mut AppState) {
                         Span::raw(" ".repeat(pad)),
                     ]);
                     frame.render_widget(
-                        Paragraph::new(line).style(Style::default().bg(if is_hl {
-                            Color::Rgb(34, 42, 58)
-                        } else {
-                            Color::Rgb(16, 19, 27)
-                        })),
+                        Paragraph::new(line).style(Style::default().bg(Color::Reset)),
                         row_rect,
                     );
                     hits.push((row_rect, MusicEqHit::SelectDropdownPreset(*p)));
@@ -4640,11 +4621,7 @@ pub fn render_music_eq_modal(frame: &mut Frame, state: &mut AppState) {
                             Span::raw(" ".repeat(pad)),
                             Span::styled("[x]", Style::default().fg(Color::Rgb(245, 110, 110))),
                         ]))
-                        .style(Style::default().bg(if is_hl {
-                            Color::Rgb(34, 42, 58)
-                        } else {
-                            Color::Rgb(16, 19, 27)
-                        })),
+                        .style(Style::default().bg(Color::Reset)),
                         row_rect,
                     );
                 }
@@ -4655,7 +4632,7 @@ pub fn render_music_eq_modal(frame: &mut Frame, state: &mut AppState) {
                             .style(
                                 Style::default()
                                     .fg(theme.accent)
-                                    .bg(Color::Rgb(16, 19, 27))
+                                    .bg(Color::Reset)
                                     .add_modifier(Modifier::BOLD),
                             ),
                         row_rect,

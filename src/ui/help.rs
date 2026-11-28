@@ -114,7 +114,7 @@ fn render_session_strip(frame: &mut Frame, area: Rect, state: &AppState, theme: 
     let left_fitted = truncate_words(&left_text, max_left);
     let left_len = left_fitted.chars().count();
     let gap = w.saturating_sub(left_len + auth_len);
-    let strip_bg = Color::Rgb(24, 26, 38);
+    let strip_bg = Color::Reset;
 
     let line = Line::from(vec![
         Span::styled(
@@ -151,8 +151,7 @@ pub fn render_help_modal(frame: &mut Frame, state: &mut AppState) {
         .title(Span::styled(
             " PHAENNA — KEYBOARD & MOUSE COMMAND MATRIX ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -413,8 +412,7 @@ pub fn render_confirm_quit_modal(frame: &mut Frame, state: &AppState) {
         .title(Span::styled(
             " CONFIRM EXIT ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -445,8 +443,7 @@ pub fn render_confirm_quit_modal(frame: &mut Frame, state: &AppState) {
     let exit_color = Color::Rgb(239, 68, 68);
     let exit_style = if exit_active {
         Style::default()
-            .fg(Color::Black)
-            .bg(exit_color)
+            .fg(exit_color)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(exit_color).add_modifier(Modifier::BOLD)
@@ -469,8 +466,7 @@ pub fn render_confirm_quit_modal(frame: &mut Frame, state: &AppState) {
     let cancel_active = !state.quit_confirm_yes;
     let cancel_style = if cancel_active {
         Style::default()
-            .fg(Color::Black)
-            .bg(theme.primary)
+            .fg(theme.primary)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme.text)

@@ -1,12 +1,14 @@
-//! Personal Viewing Intelligence & Self-Monitoring Dashboard (`[A] Analysis`).
+//! Phaenna Pulse — Readable Personal Viewing & Listening Dashboard (`[A]`).
+//! Designed for clarity at a glance: snug dynamic framing (zero dead space),
+//! plain-English telemetry, clean visual charts, and transparent Ink & Frame styling.
 
 use crate::db::user::{sort_channels_by, AnalysisRange, AnalysisTab, UserAnalytics};
-use crate::state::{centered_rect, AnalysisHit, AppState};
+use crate::state::{AnalysisHit, AppState};
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
     Frame,
 };
 
@@ -34,16 +36,20 @@ fn truncate_words(s: &str, max_chars: usize) -> String {
     format!("{}...", trimmed[..cut].trim_end())
 }
 
-fn format_mins_compact(mins: f64) -> String {
-    if mins >= 60.0 {
-        let total = mins.round() as u64;
-        format!("{}h {:02}m", total / 60, total % 60)
+fn format_mins_human(mins: f64) -> String {
+    let m = mins.max(0.0).round() as u64;
+    if m >= 60 {
+        format!("{}h {:02}m", m / 60, m % 60)
     } else {
-        format!("{:.0}m", mins.max(0.0))
+        format!("{m}m")
     }
 }
 
-fn format_clock_utc_approx(unix_ts: i64, tz_offset_secs: i64) -> String {
+fn format_secs_human(secs: u64) -> String {
+    format_mins_human(secs as f64 / 60.0)
+}
+
+fn format_clock_local(unix_ts: i64, tz_offset_secs: i64) -> String {
     if unix_ts <= 0 {
         return "Synced".to_string();
     }
@@ -52,7 +58,6 @@ fn format_clock_utc_approx(unix_ts: i64, tz_offset_secs: i64) -> String {
     let hh = day_secs / 3600;
     let mm = (day_secs % 3600) / 60;
     let days = local.div_euclid(86_400);
-    // Civil date from unix day count (Howard Hinnant algorithm)
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -64,7 +69,7 @@ fn format_clock_utc_approx(unix_ts: i64, tz_offset_secs: i64) -> String {
     format!("{m:02}/{d:02} {hh:02}:{mm:02}")
 }
 
-fn render_bar_spans<'a>(
+fn render_smooth_bar<'a>(
     frac: f64,
     width: usize,
     fill_color: Color,
@@ -74,24 +79,63 @@ fn render_bar_spans<'a>(
     let filled = ((frac.clamp(0.0, 1.0) * w as f64).round() as usize).min(w);
     let empty = w.saturating_sub(filled);
     vec![
-        Span::styled("█".repeat(filled), Style::default().fg(fill_color)),
-        Span::styled("░".repeat(empty), Style::default().fg(track_color)),
+        Span::styled("━".repeat(filled), Style::default().fg(fill_color)),
+        Span::styled("─".repeat(empty), Style::default().fg(track_color)),
     ]
+}
+
+fn viewer_persona_label(a: &UserAnalytics) -> &'static str {
+    match a.peak_hour {
+        0..=5 => "Late-Night Viewer (12 AM - 6 AM)",
+        6..=11 => "Morning Viewer (6 AM - 12 PM)",
+        12..=17 => "Afternoon Viewer (12 PM - 6 PM)",
+        _ => "Evening Viewer (6 PM - 12 AM)",
+    }
+}
+
+/// Computes a snug, centered modal rectangle tailored to the active tab's exact
+/// row budget so there is zero dead vertical or horizontal void.
+fn snug_analysis_rect(frame_area: Rect, tab: AnalysisTab, a: &UserAnalytics) -> Rect {
+    let max_w = frame_area.width.saturating_sub(4).max(40);
+    let max_h = frame_area.height.saturating_sub(2).max(16);
+
+    let ideal_w: u16 = 116.min(max_w);
+    let ideal_h: u16 = match tab {
+        AnalysisTab::Overview => {
+            // Outer(2) + ControlStrip(2) + HeroKPI(4) + Mid(8) + Bottom(8) = 24
+            let mid_rows = a.top_channels.len().clamp(3, 6) as u16 + 2;
+            (2 + 2 + 4 + mid_rows + 8).clamp(22, 26)
+        }
+        AnalysisTab::Channels => {
+            // Outer(2) + ControlStrip(2) + TopCharts(7) + Leaderboard(6..12)
+            let lb_rows = a.top_channels.len().clamp(4, 10) as u16 + 3;
+            (2 + 2 + 7 + lb_rows).clamp(21, 26)
+        }
+        AnalysisTab::Habits => {
+            // Outer(2) + ControlStrip(2) + 24hChart(8) + Log(5..12)
+            let log_rows = a.recent_watch_log.len().clamp(4, 11) as u16 + 3;
+            (2 + 2 + 8 + log_rows).clamp(20, 26)
+        }
+    }
+    .min(max_h);
+
+    let x = frame_area.x + frame_area.width.saturating_sub(ideal_w) / 2;
+    let y = frame_area.y + frame_area.height.saturating_sub(ideal_h) / 2;
+    Rect::new(x, y, ideal_w, ideal_h)
 }
 
 pub fn render_analytics_modal(frame: &mut Frame, state: &mut AppState) {
     state.analysis_hitboxes.clear();
 
     let theme = state.base_theme();
-    let area = centered_rect(94, 90, frame.area());
+    let area = snug_analysis_rect(frame.area(), state.analysis_tab, &state.analytics);
     frame.render_widget(Clear, area);
 
     let outer = Block::default()
         .title(Span::styled(
-            " PHAENNA ANALYSIS — VIEWING TELEMETRY & HABITS ",
+            " ◈ PHAENNA PULSE — PERSONAL INSIGHTS ",
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -101,10 +145,11 @@ pub fn render_analytics_modal(frame: &mut Frame, state: &mut AppState) {
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
 
-    if inner.width < 40 || inner.height < 16 {
+    if inner.width < 40 || inner.height < 14 {
         frame.render_widget(
-            Paragraph::new("Terminal too small for Analysis dashboard (need >= 40x16)")
-                .alignment(Alignment::Center),
+            Paragraph::new("Expand terminal slightly to view Phaenna Pulse (>= 40x14)")
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(theme.text_dim)),
             inner,
         );
         return;
@@ -114,27 +159,22 @@ pub fn render_analytics_modal(frame: &mut Frame, state: &mut AppState) {
         .direction(Direction::Vertical)
         .horizontal_margin(1)
         .constraints([
-            Constraint::Length(2), // Control strip (Ranges + Source + Tabs + Budget)
-            Constraint::Min(10),   // Main tab canvas
-            Constraint::Length(1), // Footer keybindings
+            Constraint::Length(2), // Compact top strip: Tabs + Time Range + Source
+            Constraint::Min(10),   // Main content canvas (zero bottom keybind bar)
         ])
         .split(inner);
 
     render_control_strip(frame, state, rows[0]);
 
     match state.analysis_tab {
-        AnalysisTab::Overview => render_overview_tab(frame, state, rows[1]),
-        AnalysisTab::Channels => render_channels_tab(frame, state, rows[1]),
-        AnalysisTab::Habits => render_habits_tab(frame, state, rows[1]),
+        AnalysisTab::Overview => render_pulse_tab(frame, state, rows[1]),
+        AnalysisTab::Channels => render_creators_and_taste_tab(frame, state, rows[1]),
+        AnalysisTab::Habits => render_watch_log_tab(frame, state, rows[1]),
     }
-
-    render_footer(frame, state, rows[2]);
 }
 
 fn render_control_strip(frame: &mut Frame, state: &mut AppState, area: Rect) {
     let theme = state.base_theme();
-    let mut top_spans: Vec<Span> = Vec::new();
-    let mut x_cur = area.x;
 
     let push_pill = |spans: &mut Vec<Span>,
                      hitboxes: &mut Vec<(Rect, AnalysisHit)>,
@@ -152,206 +192,208 @@ fn render_control_strip(frame: &mut Frame, state: &mut AppState, area: Rect) {
         }
     };
 
-    let lbl = " Range: ";
-    top_spans.push(Span::styled(lbl, Style::default().fg(theme.text_dim)));
-    x_cur += lbl.len() as u16;
-
-    for r in AnalysisRange::ALL {
-        let active = state.analysis_range == r;
-        let text = format!(" {} ", r.label());
+    // Row 0: Tabs on left, Source toggle on right (transparent Ink & Frame — no solid bg)
+    let mut row0: Vec<Span> = Vec::new();
+    let mut x0 = area.x;
+    for tab in AnalysisTab::ALL {
+        let active = state.analysis_tab == tab;
+        let label = if active {
+            format!("[ {} ]", tab.label())
+        } else {
+            format!("  {}  ", tab.label())
+        };
         let style = if active {
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.text_dim)
         };
         push_pill(
-            &mut top_spans,
+            &mut row0,
             &mut state.analysis_hitboxes,
-            &mut x_cur,
+            &mut x0,
             area.y,
+            area.x + area.width,
+            label,
+            style,
+            AnalysisHit::SelectTab(tab),
+        );
+        if x0 + 1 < area.x + area.width {
+            row0.push(Span::raw(" "));
+            x0 += 1;
+        }
+    }
+
+    let src_text = if state.analysis_include_yt_sync {
+        "[o] Data: Live + YT History"
+    } else {
+        "[o] Data: Live Sessions"
+    };
+    let src_w = src_text.chars().count() as u16;
+    if area.x + area.width > x0 + src_w + 1 {
+        let pad = (area.x + area.width - x0 - src_w) as usize;
+        row0.push(Span::raw(" ".repeat(pad)));
+        x0 += pad as u16;
+        let src_style = if state.analysis_include_yt_sync {
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.secondary)
+        };
+        push_pill(
+            &mut row0,
+            &mut state.analysis_hitboxes,
+            &mut x0,
+            area.y,
+            area.x + area.width,
+            src_text.to_string(),
+            src_style,
+            AnalysisHit::ToggleYtSync,
+        );
+    }
+
+    // Row 1: Time window pills on left, helpful status/sync indicator on right
+    let mut row1: Vec<Span> = Vec::new();
+    let mut x1 = area.x;
+    let lbl = "Period: ";
+    row1.push(Span::styled(lbl, Style::default().fg(theme.text_dim)));
+    x1 += lbl.len() as u16;
+
+    for r in AnalysisRange::ALL {
+        let active = state.analysis_range == r;
+        let text = if active {
+            format!("[{}]", r.label())
+        } else {
+            format!(" {} ", r.label())
+        };
+        let style = if active {
+            Style::default()
+                .fg(theme.secondary)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.text_dim)
+        };
+        push_pill(
+            &mut row1,
+            &mut state.analysis_hitboxes,
+            &mut x1,
+            area.y + 1,
             area.x + area.width,
             text,
             style,
             AnalysisHit::SelectRange(r),
         );
-    }
-
-    let gap = "  |  ";
-    if x_cur + (gap.len() as u16) < area.x + area.width {
-        top_spans.push(Span::styled(gap, Style::default().fg(theme.divider)));
-        x_cur += gap.len() as u16;
-    }
-
-    let src_text = if state.analysis_include_yt_sync {
-        " [o] Source: Live + YT History "
-    } else {
-        " [o] Source: Live Sessions "
-    };
-    let src_style = if state.analysis_include_yt_sync {
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.accent)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-            .fg(theme.secondary)
-            .add_modifier(Modifier::BOLD)
-    };
-    push_pill(
-        &mut top_spans,
-        &mut state.analysis_hitboxes,
-        &mut x_cur,
-        area.y,
-        area.x + area.width,
-        src_text.to_string(),
-        src_style,
-        AnalysisHit::ToggleYtSync,
-    );
-
-    // Row 1 inside control strip: Tabs on left, Budget controls on right
-    let mut tab_spans: Vec<Span> = Vec::new();
-    let mut tx = area.x;
-    tab_spans.push(Span::raw(" "));
-    tx += 1;
-
-    for tab in AnalysisTab::ALL {
-        let active = state.analysis_tab == tab;
-        let txt = format!(" [{}] ", tab.label());
-        let style = if active {
-            Style::default()
-                .fg(Color::Black)
-                .bg(theme.secondary)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.text_dim)
-        };
-        push_pill(
-            &mut tab_spans,
-            &mut state.analysis_hitboxes,
-            &mut tx,
-            area.y + 1,
-            area.x + area.width,
-            txt,
-            style,
-            AnalysisHit::SelectTab(tab),
-        );
-        if tx + 1 < area.x + area.width {
-            tab_spans.push(Span::raw(" "));
-            tx += 1;
+        if x1 + 1 < area.x + area.width {
+            row1.push(Span::raw(" "));
+            x1 += 1;
         }
     }
 
-    let budget_lbl = format!("  Budget: {}m/d ", state.config.analysis.daily_budget_mins);
-    let dec_txt = "[-b]";
-    let inc_txt = "[+B]";
-    let right_need = (budget_lbl.len() + dec_txt.len() + inc_txt.len() + 2) as u16;
-    if area.width > (tx - area.x) + right_need {
-        let pad = area.width - (tx - area.x) - right_need;
-        tab_spans.push(Span::raw(" ".repeat(pad as usize)));
-        tx += pad;
-        tab_spans.push(Span::styled(budget_lbl, Style::default().fg(theme.text_dim)));
-        tx += (format!("  Budget: {}m/d ", state.config.analysis.daily_budget_mins)).len() as u16;
-        push_pill(
-            &mut tab_spans,
-            &mut state.analysis_hitboxes,
-            &mut tx,
-            area.y + 1,
-            area.x + area.width,
-            dec_txt.to_string(),
-            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-            AnalysisHit::BudgetDelta(-15),
-        );
-        tab_spans.push(Span::raw(" "));
-        tx += 1;
-        push_pill(
-            &mut tab_spans,
-            &mut state.analysis_hitboxes,
-            &mut tx,
-            area.y + 1,
-            area.x + area.width,
-            inc_txt.to_string(),
-            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-            AnalysisHit::BudgetDelta(15),
-        );
+    if state.analytics.has_yt_backlog_only && !state.analytics.include_yt_sync {
+        let hint = "Tip: press [o] to include synced YouTube history";
+        let hw = hint.chars().count() as u16;
+        if area.x + area.width > x1 + hw + 2 {
+            let pad = (area.x + area.width - x1 - hw) as usize;
+            row1.push(Span::raw(" ".repeat(pad)));
+            row1.push(Span::styled(hint, Style::default().fg(Color::Rgb(251, 191, 36))));
+        }
     }
 
-    frame.render_widget(Paragraph::new(vec![Line::from(top_spans), Line::from(tab_spans)]), area);
+    frame.render_widget(Paragraph::new(vec![Line::from(row0), Line::from(row1)]), area);
 }
 
-fn render_hero_strip(frame: &mut Frame, state: &AppState, area: Rect) {
+fn render_pulse_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
     let theme = state.base_theme();
-    let a = &state.analytics;
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage(25),
-            Constraint::Percentage(25),
-            Constraint::Percentage(25),
-            Constraint::Percentage(25),
+            Constraint::Length(4), // 3 Clean Headline KPI Cards
+            Constraint::Min(6),    // Top Creators + Pick Back Up
+            Constraint::Length(8), // Last 7 Days Chart + Library & Karaoke
         ])
         .split(area);
 
-    let delta_str = match a.period_delta_pct {
-        Some(d) if d >= 0.0 => format!("+{:.0}% vs prev", d),
-        Some(d) => format!("{:.0}% vs prev", d),
-        None => format!("Avg {}/d", format_mins_compact(a.avg_daily_mins)),
-    };
-    let budget_ratio = a.today_watch_mins / (a.daily_budget_mins.max(1) as f64);
-    let budget_col = if budget_ratio > 1.05 {
-        Color::Rgb(248, 113, 113)
-    } else if budget_ratio >= 0.85 {
-        Color::Rgb(251, 191, 36)
-    } else {
-        theme.primary
+    render_kpi_cards(frame, &state.analytics, theme, rows[0]);
+
+    let mid = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(54), Constraint::Percentage(46)])
+        .split(rows[1]);
+    render_top_creators_chart(frame, state, mid[0]);
+    render_pick_back_up_panel(frame, state, mid[1]);
+
+    let bot = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(56), Constraint::Percentage(44)])
+        .split(rows[2]);
+    render_seven_day_chart(frame, &state.analytics, theme, bot[0]);
+    render_library_snapshot(frame, &state.analytics, theme, bot[1]);
+}
+
+fn render_kpi_cards(
+    frame: &mut Frame,
+    a: &UserAnalytics,
+    theme: &crate::ui::theme::ThemePalette,
+    area: Rect,
+) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(34),
+            Constraint::Percentage(33),
+            Constraint::Percentage(33),
+        ])
+        .split(area);
+
+    let delta_line = match a.period_delta_pct {
+        Some(d) if d > 2.0 => format!("Up {:.0}% vs prior · Avg {}/day", d, format_mins_human(a.avg_daily_mins)),
+        Some(d) if d < -2.0 => format!("Down {:.0}% vs prior · Avg {}/day", d.abs(), format_mins_human(a.avg_daily_mins)),
+        _ => format!("Today {} · Avg {}/day", format_mins_human(a.today_watch_mins), format_mins_human(a.avg_daily_mins)),
     };
 
-    let total_saved_mins = (a.sponsorblock_saved_secs / 60.0) + a.speed_saved_mins;
+    let sb_mins = a.sponsorblock_saved_secs / 60.0;
+    let total_saved = sb_mins + a.speed_saved_mins;
+    let saved_detail = if total_saved >= 0.5 {
+        format!(
+            "{} ads skipped · {} via {:.2}x",
+            format_mins_human(sb_mins),
+            format_mins_human(a.speed_saved_mins),
+            a.weighted_avg_speed
+        )
+    } else {
+        format!("Avg playback speed {:.2}x", a.weighted_avg_speed)
+    };
+
+    let streak_detail = format!(
+        "{}-day streak (best {}d) · {:.0}% finished",
+        a.active_streak_days, a.longest_streak_days, a.completion_rate
+    );
 
     let cards = [
         (
-            " WATCH TIME & PACE ",
-            format!("{:.1}h · {} vids", a.total_hours_watched, a.total_videos_watched),
-            format!(
-                "Today {}/{}m · {}",
-                format_mins_compact(a.today_watch_mins),
-                a.daily_budget_mins,
-                delta_str
-            ),
-            budget_col,
+            " WATCHED ",
+            format!("{:.1} hrs  ·  {} videos", a.total_hours_watched, a.total_videos_watched),
+            delta_line,
+            theme.primary,
         ),
         (
-            " FINISH & FOCUS ",
-            format!("{:.0}% Finish Rate", a.completion_rate),
-            format!(
-                "{} done · {} part · {} bnc",
-                a.completed_videos, a.partial_videos, a.bounced_videos
-            ),
-            theme.secondary,
-        ),
-        (
-            " TIME RECLAIMED ",
-            format!("{} Saved", format_mins_compact(total_saved_mins)),
-            format!(
-                "{:.1}m SB · {:.0}m @ {:.2}x",
-                a.sponsorblock_saved_secs / 60.0,
-                a.speed_saved_mins,
-                a.weighted_avg_speed
-            ),
+            " TIME SAVED BY PHAENNA ",
+            format!("{} reclaimed", format_mins_human(total_saved)),
+            saved_detail,
             theme.accent,
         ),
         (
-            " STREAK & LIBRARY ",
-            format!("{}d active (best {}d)", a.active_streak_days, a.longest_streak_days),
-            format!("{} CW · {} WL", a.in_progress_videos, a.watch_later_count),
-            theme.primary,
+            " YOUR RHYTHM ",
+            viewer_persona_label(a).to_string(),
+            streak_detail,
+            theme.secondary,
         ),
     ];
 
-    for (idx, (title, main, sub, col)) in cards.iter().enumerate() {
-        let block = Block::default()
+    for (idx, (title, headline, sub, col)) in cards.iter().enumerate() {
+        let blk = Block::default()
             .title(Span::styled(
                 *title,
                 Style::default().fg(*col).add_modifier(Modifier::BOLD),
@@ -362,229 +404,26 @@ fn render_hero_strip(frame: &mut Frame, state: &AppState, area: Rect) {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
-                    main.clone(),
+                    format!(" {headline}"),
                     Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
                 )),
-                Line::from(Span::styled(sub.clone(), Style::default().fg(theme.text_dim))),
+                Line::from(Span::styled(
+                    format!(" {sub}"),
+                    Style::default().fg(theme.text_dim),
+                )),
             ])
-            .block(block),
+            .block(blk),
             cols[idx],
         );
     }
 }
 
-fn render_overview_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
-    let theme = state.base_theme();
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(4), // Hero Bento Cards
-            Constraint::Min(8),    // Formats & Rolling Pace
-            Constraint::Min(7),    // Top Channels & Insights
-        ])
-        .split(area);
-
-    render_hero_strip(frame, state, sections[0]);
-
-    // Middle Row
-    let mid_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-        .split(sections[1]);
-
-    render_format_allocation_panel(frame, state, mid_cols[0]);
-    render_daily_pace_panel(frame, &state.analytics, theme, mid_cols[1]);
-
-    // Bottom Row
-    let bot_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(sections[2]);
-
-    render_top_channels_compact(frame, state, bot_cols[0]);
-    render_insights_panel(frame, &state.analytics, theme, bot_cols[1]);
-}
-
-fn render_format_allocation_panel(frame: &mut Frame, state: &AppState, area: Rect) {
+fn render_top_creators_chart(frame: &mut Frame, state: &mut AppState, area: Rect) {
     let theme = state.base_theme();
     let a = &state.analytics;
     let blk = Block::default()
         .title(Span::styled(
-            " Format Allocation (Actual Hours & Finish Rate) ",
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.border_idle));
-
-    let inner_w = blk.inner(area).width as usize;
-    let bar_w = inner_w.saturating_sub(42).clamp(8, 22);
-    let max_share = a
-        .format_buckets
-        .iter()
-        .map(|b| b.share_pct)
-        .fold(1.0f64, f64::max);
-    let colors = [
-        theme.accent,
-        theme.secondary,
-        theme.primary,
-        Color::Rgb(251, 191, 36),
-    ];
-
-    let mut lines: Vec<Line> = Vec::new();
-    for (i, b) in a.format_buckets.iter().enumerate() {
-        let mut spans = vec![Span::styled(
-            format!(" {:<11} ", b.label),
-            Style::default().fg(theme.text),
-        )];
-        spans.extend(render_bar_spans(
-            b.share_pct / max_share,
-            bar_w,
-            colors[i % colors.len()],
-            Color::Rgb(42, 47, 64),
-        ));
-        spans.push(Span::styled(
-            format!(
-                " {:>3}v {:>4.1}h {:>2.0}%  fin:{:>2.0}%",
-                b.video_count, b.actual_hours, b.share_pct, b.finish_rate_pct
-            ),
-            Style::default().fg(theme.text_dim),
-        ));
-        lines.push(Line::from(spans));
-    }
-
-    lines.push(Line::from(vec![
-        Span::styled(" Deep-Dive Share (20m+): ", Style::default().fg(theme.text_dim)),
-        Span::styled(
-            format!("{:.0}%", a.deep_dive_ratio_pct),
-            Style::default().fg(theme.primary).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("  ·  Avg Session: {:.0}m", a.avg_session_mins),
-            Style::default().fg(theme.text_dim),
-        ),
-    ]));
-
-    if a.has_yt_backlog_only && !a.include_yt_sync {
-        lines.push(Line::from(Span::styled(
-            " No live sessions logged yet — press [o] to include synced YT history.",
-            Style::default().fg(Color::Rgb(251, 191, 36)),
-        )));
-    }
-
-    frame.render_widget(Paragraph::new(lines).block(blk), area);
-}
-
-fn render_daily_pace_panel(
-    frame: &mut Frame,
-    a: &UserAnalytics,
-    theme: &crate::ui::theme::ThemePalette,
-    area: Rect,
-) {
-    let blk = Block::default()
-        .title(Span::styled(
-            format!(" 7-Day Daily Watch Pace (Goal: {}m/d) ", a.daily_budget_mins),
-            Style::default()
-                .fg(theme.secondary)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.border_idle));
-    let inner = blk.inner(area);
-    frame.render_widget(blk, area);
-
-    if inner.height < 4 || inner.width < 24 {
-        return;
-    }
-
-    let chart_rows = (inner.height as usize).saturating_sub(2).clamp(2, 5);
-    let max_m = a
-        .daily_pace
-        .iter()
-        .map(|p| p.watch_mins)
-        .fold(a.daily_budget_mins as f64, f64::max)
-        .max(15.0);
-    let col_w = ((inner.width.saturating_sub(8)) as usize / a.daily_pace.len().max(1)).clamp(3, 7);
-
-    let mut lines: Vec<Line> = Vec::new();
-    for r in (0..chart_rows).rev() {
-        let tick_val = ((r + 1) as f64 / chart_rows as f64) * max_m;
-        let mut spans = vec![Span::styled(
-            format!("{:>4.0}m |", tick_val),
-            Style::default().fg(theme.text_dim),
-        )];
-        for pt in &a.daily_pace {
-            let ratio = (pt.watch_mins / max_m).clamp(0.0, 1.0) * (chart_rows as f64);
-            let cell_fill = ratio - (r as f64);
-            let glyph = if cell_fill >= 0.85 {
-                "█"
-            } else if cell_fill >= 0.45 {
-                "▄"
-            } else if cell_fill > 0.05 {
-                "▁"
-            } else {
-                " "
-            };
-            let color = if pt.watch_mins > a.daily_budget_mins as f64 {
-                Color::Rgb(248, 113, 113)
-            } else if pt.is_today {
-                theme.primary
-            } else {
-                theme.secondary
-            };
-            let pad_l = (col_w.saturating_sub(1)) / 2;
-            let pad_r = col_w.saturating_sub(1 + pad_l);
-            spans.push(Span::styled(
-                format!("{}{}{}", " ".repeat(pad_l), glyph, " ".repeat(pad_r)),
-                Style::default().fg(color),
-            ));
-        }
-        lines.push(Line::from(spans));
-    }
-
-    let mut axis = vec![Span::styled("   0m +", Style::default().fg(theme.text_dim))];
-    for pt in &a.daily_pace {
-        let lbl = pt.day_label.chars().take(3).collect::<String>();
-        let pad_l = (col_w.saturating_sub(lbl.len())) / 2;
-        let pad_r = col_w.saturating_sub(lbl.len() + pad_l);
-        let style = if pt.is_today {
-            Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.text_dim)
-        };
-        axis.push(Span::styled(
-            format!("{}{}{}", " ".repeat(pad_l), lbl, " ".repeat(pad_r)),
-            style,
-        ));
-    }
-    lines.push(Line::from(axis));
-
-    let peak_day = a
-        .daily_pace
-        .iter()
-        .max_by(|x, y| x.watch_mins.total_cmp(&y.watch_mins))
-        .map(|p| format!("{} ({:.0}m)", p.day_label, p.watch_mins))
-        .unwrap_or_else(|| "None".into());
-    lines.push(Line::from(Span::styled(
-        format!(
-            " Avg: {:.0}m/d · Peak: {} · Within budget: {}/{}d",
-            a.avg_daily_mins, peak_day, a.budget_hit_days, a.budget_total_days
-        ),
-        Style::default().fg(theme.text_dim),
-    )));
-
-    frame.render_widget(Paragraph::new(lines), inner);
-}
-
-fn render_top_channels_compact(frame: &mut Frame, state: &mut AppState, area: Rect) {
-    let theme = state.base_theme();
-    let a = &state.analytics;
-    let blk = Block::default()
-        .title(Span::styled(
-            " Top Channels (Enter -> Open Channel) ",
+            " Top Creators (Enter to Open) ",
             Style::default()
                 .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
@@ -598,16 +437,23 @@ fn render_top_channels_compact(frame: &mut Frame, state: &mut AppState, area: Re
     let sorted = sort_channels_by(&a.top_channels, state.analysis_channel_sort);
     if sorted.is_empty() {
         frame.render_widget(
-            Paragraph::new("No ranked creator telemetry in this window yet.")
+            Paragraph::new(" Watch a few videos to see your favorite creators ranked here.")
                 .style(Style::default().fg(theme.text_dim)),
             inner,
         );
         return;
     }
 
-    let max_rows = inner.height.saturating_sub(1) as usize;
+    let max_rows = inner.height as usize;
     let cursor = state.analysis_cursor.min(sorted.len().saturating_sub(1));
-    let name_w = (inner.width as usize).saturating_sub(32).clamp(12, 28);
+    let max_hrs = sorted
+        .first()
+        .map(|c| c.total_hours)
+        .unwrap_or(1.0)
+        .max(0.01);
+
+    let bar_w = (inner.width as usize).saturating_sub(36).clamp(6, 18);
+    let name_w = (inner.width as usize).saturating_sub(bar_w + 22).clamp(10, 22);
     let mut lines: Vec<Line> = Vec::new();
 
     for (idx, c) in sorted.iter().take(max_rows).enumerate() {
@@ -617,55 +463,125 @@ fn render_top_channels_compact(frame: &mut Frame, state: &mut AppState, area: Re
             Rect::new(inner.x, row_y, inner.width, 1),
             AnalysisHit::SelectChannel(idx),
         ));
-        let marker = if selected { "> " } else { "  " };
-        let bg = if selected {
-            Color::Rgb(34, 41, 60)
+        let marker = if selected { "▸ " } else { "  " };
+        let name_style = if selected {
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD)
         } else {
-            Color::Reset
+            Style::default().fg(theme.text)
         };
-        lines.push(Line::from(vec![
+        let mut spans = vec![
             Span::styled(
-                format!("{}{:>2}. ", marker, idx + 1),
-                Style::default().fg(theme.accent).bg(bg).add_modifier(Modifier::BOLD),
+                format!("{}{}. ", marker, idx + 1),
+                Style::default()
+                    .fg(if selected { theme.primary } else { theme.accent })
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("{:<w$} ", truncate_words(&c.channel_name, name_w), w = name_w),
-                Style::default().fg(theme.text).bg(bg),
+                name_style,
             ),
-            Span::styled(
-                format!(
-                    "{:>2}v {:>4.1}h ({:>2.0}%) {:>2.0}%",
-                    c.video_count, c.total_hours, c.share_pct, c.finish_rate_pct
-                ),
-                Style::default().fg(theme.text_dim).bg(bg),
-            ),
-        ]));
+        ];
+        spans.extend(render_smooth_bar(
+            c.total_hours / max_hrs,
+            bar_w,
+            if selected { theme.primary } else { theme.secondary },
+            Color::Rgb(54, 60, 78),
+        ));
+        spans.push(Span::styled(
+            format!(" {:>4.1}h ({:>2.0}%)", c.total_hours, c.share_pct),
+            Style::default().fg(if selected { theme.text } else { theme.text_dim }),
+        ));
+        lines.push(Line::from(spans));
     }
-
-    let footer_note = if a.unresolved_channel_videos > 0 {
-        format!(
-            " Showing {} of {} creators (+{} unresolved)",
-            sorted.len().min(max_rows),
-            a.unique_channels_count,
-            a.unresolved_channel_videos
-        )
-    } else {
-        format!(
-            " Showing {} of {} creators · Top-3 share: {:.0}%",
-            sorted.len().min(max_rows),
-            a.unique_channels_count,
-            a.top3_concentration_pct
-        )
-    };
-    lines.push(Line::from(Span::styled(
-        footer_note,
-        Style::default().fg(theme.text_dim),
-    )));
 
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_insights_panel(
+fn render_pick_back_up_panel(frame: &mut Frame, state: &mut AppState, area: Rect) {
+    let theme = state.base_theme();
+    let a = &state.analytics;
+    let has_resume = !a.resume_items.is_empty();
+    let title = if has_resume {
+        " Pick Back Up (Click to Open) "
+    } else {
+        " Most Rewatched Favorites "
+    };
+
+    let blk = Block::default()
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.border_idle));
+    let inner = blk.inner(area);
+    frame.render_widget(blk, area);
+
+    let max_rows = inner.height as usize;
+    let mut lines: Vec<Line> = Vec::new();
+
+    if has_resume {
+        let title_w = (inner.width as usize).saturating_sub(20).clamp(12, 34);
+        for (idx, item) in a.resume_items.iter().take(max_rows).enumerate() {
+            let row_y = inner.y + idx as u16;
+            state.analysis_hitboxes.push((
+                Rect::new(inner.x, row_y, inner.width, 1),
+                AnalysisHit::SelectResume(idx),
+            ));
+            let mut spans = vec![
+                Span::styled(" ▸ ", Style::default().fg(theme.accent)),
+                Span::styled(
+                    format!("{:<w$} ", truncate_words(&item.title, title_w), w = title_w),
+                    Style::default().fg(theme.text),
+                ),
+            ];
+            spans.extend(render_smooth_bar(
+                item.progress_pct / 100.0,
+                8,
+                theme.primary,
+                Color::Rgb(54, 60, 78),
+            ));
+            spans.push(Span::styled(
+                format!(" {:>2.0}%", item.progress_pct),
+                Style::default()
+                    .fg(theme.secondary)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            lines.push(Line::from(spans));
+        }
+    } else if !a.most_rewatched.is_empty() {
+        let title_w = (inner.width as usize).saturating_sub(14).clamp(12, 36);
+        for item in a.most_rewatched.iter().take(max_rows) {
+            lines.push(Line::from(vec![
+                Span::styled(" ★ ", Style::default().fg(theme.accent)),
+                Span::styled(
+                    format!("{:<w$} ", truncate_words(&item.title, title_w), w = title_w),
+                    Style::default().fg(theme.text),
+                ),
+                Span::styled(
+                    format!("{}x plays", item.play_count),
+                    Style::default()
+                        .fg(theme.primary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        }
+    } else {
+        lines.push(Line::from(Span::styled(
+            " All caught up! Half-watched videos appear here so you can jump right back in.",
+            Style::default().fg(theme.text_dim),
+        )));
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_seven_day_chart(
     frame: &mut Frame,
     a: &UserAnalytics,
     theme: &crate::ui::theme::ThemePalette,
@@ -673,87 +589,7 @@ fn render_insights_panel(
 ) {
     let blk = Block::default()
         .title(Span::styled(
-            " Analyst Digest & Vault ",
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.border_idle));
-
-    let mut lines: Vec<Line> = Vec::new();
-    if a.insights.is_empty() {
-        lines.push(Line::from(Span::styled(
-            " Watch a few videos across creators to unlock concentration and retention insights.",
-            Style::default().fg(theme.text_dim),
-        )));
-    } else {
-        for insight in a.insights.iter().take(4) {
-            lines.push(Line::from(vec![
-                Span::styled(" - ", Style::default().fg(theme.primary)),
-                Span::styled(insight.clone(), Style::default().fg(theme.text)),
-            ]));
-        }
-    }
-
-    let mb = a.offline_cached_bytes as f64 / 1_048_576.0;
-    lines.push(Line::from(Span::styled(
-        format!(
-            " Peak Window: {} · Vault: {} files ({:.1} MB)",
-            a.peak_window_label, a.offline_cached_videos, mb
-        ),
-        Style::default().fg(theme.text_dim),
-    )));
-
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(blk), area);
-}
-
-fn render_channels_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
-    let theme = state.base_theme();
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(10)])
-        .split(area);
-
-    // Subheader: Sort pills & concentration telemetry
-    let mut sub_spans: Vec<Span> = Vec::new();
-    let mut sx = sections[0].x;
-    let sort_lbl = format!(" [s] Sort: {} ", state.analysis_channel_sort.label());
-    let sw = sort_lbl.len() as u16;
-    state.analysis_hitboxes.push((
-        Rect::new(sx, sections[0].y, sw, 1),
-        AnalysisHit::CycleChannelSort,
-    ));
-    sub_spans.push(Span::styled(
-        sort_lbl,
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    ));
-    sx += sw;
-    let _ = sx;
-    sub_spans.push(Span::styled(
-        format!(
-            "   Unique Creators: {}  |  Top-3 Share: {:.0}%  |  Unresolved Stubs: {}",
-            state.analytics.unique_channels_count,
-            state.analytics.top3_concentration_pct,
-            state.analytics.unresolved_channel_videos
-        ),
-        Style::default().fg(theme.text_dim),
-    ));
-    frame.render_widget(Paragraph::new(Line::from(sub_spans)), sections[0]);
-
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
-        .split(sections[1]);
-
-    // Left: Full Creator Leaderboard
-    let blk = Block::default()
-        .title(Span::styled(
-            " Creator Leaderboard (j/k Move · Enter Open Channel) ",
+            " Last 7 Days (Minutes Watched) ",
             Style::default()
                 .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
@@ -761,69 +597,105 @@ fn render_channels_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border_idle));
-    let inner = blk.inner(cols[0]);
-    frame.render_widget(blk, cols[0]);
+    let inner = blk.inner(area);
+    frame.render_widget(blk, area);
 
-    let sorted = sort_channels_by(&state.analytics.top_channels, state.analysis_channel_sort);
-    let name_w = (inner.width as usize).saturating_sub(34).clamp(12, 34);
-    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-        format!(
-            "  #  {:<w$} {:>4} {:>6} {:>6} {:>6}",
-            "Creator",
-            "Vids",
-            "Hours",
-            "Share",
-            "Fin%",
-            w = name_w
-        ),
-        Style::default()
-            .fg(theme.text_dim)
-            .add_modifier(Modifier::BOLD),
-    ))];
-    let max_rows = (inner.height as usize).saturating_sub(1);
-    let cursor = state.analysis_cursor.min(sorted.len().saturating_sub(1));
-
-    for (idx, c) in sorted.iter().take(max_rows).enumerate() {
-        let selected = idx == cursor;
-        let row_y = inner.y + 1 + idx as u16;
-        state.analysis_hitboxes.push((
-            Rect::new(inner.x, row_y, inner.width, 1),
-            AnalysisHit::SelectChannel(idx),
-        ));
-        let bg = if selected {
-            Color::Rgb(34, 41, 60)
-        } else {
-            Color::Reset
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{}{:>2}. ", if selected { ">" } else { " " }, idx + 1),
-                Style::default().fg(theme.accent).bg(bg).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{:<w$} ", truncate_words(&c.channel_name, name_w), w = name_w),
-                Style::default().fg(theme.text).bg(bg),
-            ),
-            Span::styled(
-                format!(
-                    "{:>3}v {:>5.1}h {:>5.1}% {:>4.0}%",
-                    c.video_count, c.total_hours, c.share_pct, c.finish_rate_pct
-                ),
-                Style::default().fg(theme.text_dim).bg(bg),
-            ),
-        ]));
+    if inner.height < 4 || inner.width < 26 || a.daily_pace.is_empty() {
+        frame.render_widget(
+            Paragraph::new(" Watch activity over the last 7 days will chart here.")
+                .style(Style::default().fg(theme.text_dim)),
+            inner,
+        );
+        return;
     }
+
+    let chart_rows = (inner.height as usize).saturating_sub(2).clamp(2, 4);
+    let max_m = a
+        .daily_pace
+        .iter()
+        .map(|p| p.watch_mins)
+        .fold(10.0f64, f64::max);
+    let col_w = ((inner.width.saturating_sub(8)) as usize / a.daily_pace.len().max(1)).clamp(4, 8);
+
+    let mut lines: Vec<Line> = Vec::new();
+    for r in (0..chart_rows).rev() {
+        let tick = ((r + 1) as f64 / chart_rows as f64) * max_m;
+        let mut spans = vec![Span::styled(
+            format!("{:>4.0}m │", tick),
+            Style::default().fg(theme.text_dim),
+        )];
+        for pt in &a.daily_pace {
+            let ratio = (pt.watch_mins / max_m).clamp(0.0, 1.0) * (chart_rows as f64);
+            let fill = ratio - (r as f64);
+            let glyph = if fill >= 0.80 {
+                "██"
+            } else if fill >= 0.45 {
+                "▄▄"
+            } else if fill > 0.05 {
+                "▁▁"
+            } else {
+                "  "
+            };
+            let color = if pt.is_today {
+                theme.primary
+            } else if pt.watch_mins >= max_m * 0.85 {
+                theme.accent
+            } else {
+                theme.secondary
+            };
+            let pad_l = col_w.saturating_sub(2) / 2;
+            let pad_r = col_w.saturating_sub(2 + pad_l);
+            spans.push(Span::styled(
+                format!("{}{}{}", " ".repeat(pad_l), glyph, " ".repeat(pad_r)),
+                Style::default().fg(color),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    let mut axis = vec![Span::styled("   0m └", Style::default().fg(theme.text_dim))];
+    for pt in &a.daily_pace {
+        let lbl: String = pt.day_label.chars().take(3).collect();
+        let pad_l = col_w.saturating_sub(lbl.len()) / 2;
+        let pad_r = col_w.saturating_sub(lbl.len() + pad_l);
+        let st = if pt.is_today {
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.text_dim)
+        };
+        axis.push(Span::styled(
+            format!("{}{}{}", " ".repeat(pad_l), lbl, " ".repeat(pad_r)),
+            st,
+        ));
+    }
+    lines.push(Line::from(axis));
+
+    let peak_txt = a
+        .daily_pace
+        .iter()
+        .max_by(|x, y| x.watch_mins.total_cmp(&y.watch_mins))
+        .filter(|p| p.watch_mins > 0.0)
+        .map(|p| format!("Busiest day: {} ({})", p.day_label, format_mins_human(p.watch_mins)))
+        .unwrap_or_else(|| "No sessions logged in the last 7 days".to_string());
+    lines.push(Line::from(Span::styled(
+        format!(" {peak_txt}"),
+        Style::default().fg(theme.text_dim),
+    )));
+
     frame.render_widget(Paragraph::new(lines), inner);
+}
 
-    // Right: SponsorBlock Category Breakdown + Efficiency Matrix
-    let right_split = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(cols[1]);
-
-    let sb_blk = Block::default()
+fn render_library_snapshot(
+    frame: &mut Frame,
+    a: &UserAnalytics,
+    theme: &crate::ui::theme::ThemePalette,
+    area: Rect,
+) {
+    let blk = Block::default()
         .title(Span::styled(
-            " SponsorBlock Breakdown ",
+            " Library, Vault & Karaoke ",
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
@@ -831,48 +703,80 @@ fn render_channels_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border_idle));
-    let sb_w = sb_blk.inner(right_split[0]).width as usize;
-    let sb_bar_w = sb_w.saturating_sub(28).clamp(6, 18);
-    let mut sb_lines: Vec<Line> = Vec::new();
-    if state.analytics.sb_categories.is_empty() {
-        sb_lines.push(Line::from(Span::styled(
-            format!(
-                " Total SB saved: {:.1}m (category breakdown populates per session).",
-                state.analytics.sponsorblock_saved_secs / 60.0
-            ),
-            Style::default().fg(theme.text_dim),
-        )));
-    } else {
-        let max_sb = state
-            .analytics
-            .sb_categories
-            .first()
-            .map(|c| c.saved_secs)
-            .unwrap_or(1.0)
-            .max(1.0);
-        for cat in state.analytics.sb_categories.iter().take(6) {
-            let mut sp = vec![Span::styled(
-                format!(" {:<11} ", truncate_words(&cat.label, 11)),
-                Style::default().fg(theme.text),
-            )];
-            sp.extend(render_bar_spans(
-                cat.saved_secs / max_sb,
-                sb_bar_w,
-                theme.accent,
-                Color::Rgb(42, 47, 64),
-            ));
-            sp.push(Span::styled(
-                format!(" {:>5.1}m ({:>2.0}%)", cat.saved_secs / 60.0, cat.share_pct),
-                Style::default().fg(theme.text_dim),
-            ));
-            sb_lines.push(Line::from(sp));
-        }
-    }
-    frame.render_widget(Paragraph::new(sb_lines).wrap(Wrap { trim: true }).block(sb_blk), right_split[0]);
+    let inner = blk.inner(area);
+    frame.render_widget(blk, area);
 
-    let eff_blk = Block::default()
+    let wl_time = if a.watch_later_total_secs > 0 {
+        format!(" (~{} to clear)", format_secs_human(a.watch_later_total_secs))
+    } else {
+        String::new()
+    };
+    let mb = a.offline_cached_bytes as f64 / 1_048_576.0;
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(" Watch Later    ", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                format!("{} videos", a.watch_later_count),
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(wl_time, Style::default().fg(theme.secondary)),
+        ]),
+        Line::from(vec![
+            Span::styled(" Queue          ", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                format!("{} in Continue Watching", a.in_progress_videos),
+                Style::default().fg(theme.text),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" Offline Vault  ", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                format!("{} saved ({:.1} MB)", a.offline_cached_videos, mb),
+                Style::default().fg(theme.text),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" Karaoke        ", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                format!("{} playlists · {} songs", a.karaoke_playlists_count, a.karaoke_tracks_count),
+                Style::default().fg(theme.primary),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" Avg Video Pace ", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                format!(
+                    "{:.2}x speed · {} avg session",
+                    a.weighted_avg_speed,
+                    format_mins_human(a.avg_session_mins)
+                ),
+                Style::default().fg(theme.text),
+            ),
+        ]),
+    ];
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_creators_and_taste_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
+    let theme = state.base_theme();
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(7), // Top: Video Length Mix + SponsorBlock Impact
+            Constraint::Min(7),    // Bottom: Full Interactive Creator Leaderboard
+        ])
+        .split(area);
+
+    let top = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(54), Constraint::Percentage(46)])
+        .split(sections[0]);
+
+    // Left: Video Length Mix (Plain-English horizontal bar chart)
+    let fmt_blk = Block::default()
         .title(Span::styled(
-            " Playback Efficiency & Outcomes ",
+            " What Lengths You Watch ",
             Style::default()
                 .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
@@ -880,50 +784,232 @@ fn render_channels_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border_idle));
+    let fmt_inner = fmt_blk.inner(top[0]);
+    frame.render_widget(fmt_blk, top[0]);
+
     let a = &state.analytics;
-    let eff_lines = vec![
-        Line::from(Span::styled(
-            format!(
-                " Avg Speed: {:.2}x   Speed Saved: {}",
-                a.weighted_avg_speed,
-                format_mins_compact(a.speed_saved_mins)
-            ),
-            Style::default().fg(theme.text),
-        )),
-        Line::from(Span::styled(
-            format!(
-                " Sessions: {} total  |  Avg Len: {:.0}m  |  Finish: {:.0}%",
-                a.total_sessions, a.avg_session_mins, a.completion_rate
-            ),
-            Style::default().fg(theme.text_dim),
-        )),
-        Line::from(Span::styled(
-            format!(
-                " Completed: {}  |  Partial: {}  |  Bounced (<15%): {}",
-                a.completed_videos, a.partial_videos, a.bounced_videos
-            ),
-            Style::default().fg(theme.text_dim),
-        )),
+    let bar_w = (fmt_inner.width as usize).saturating_sub(36).clamp(6, 18);
+    let max_share = a
+        .format_buckets
+        .iter()
+        .map(|b| b.share_pct)
+        .fold(1.0f64, f64::max);
+    let colors = [
+        theme.accent,
+        theme.secondary,
+        theme.primary,
+        Color::Rgb(251, 191, 36),
     ];
-    frame.render_widget(Paragraph::new(eff_lines).wrap(Wrap { trim: true }).block(eff_blk), right_split[1]);
+    let mut fmt_lines: Vec<Line> = Vec::new();
+    for (i, b) in a.format_buckets.iter().enumerate() {
+        let mut sp = vec![Span::styled(
+            format!(" {:<18} ", b.label),
+            Style::default().fg(theme.text),
+        )];
+        sp.extend(render_smooth_bar(
+            b.share_pct / max_share,
+            bar_w,
+            colors[i % colors.len()],
+            Color::Rgb(54, 60, 78),
+        ));
+        sp.push(Span::styled(
+            format!(" {:>3.0}% ({:.1}h)", b.share_pct, b.actual_hours),
+            Style::default().fg(theme.text_dim),
+        ));
+        fmt_lines.push(Line::from(sp));
+    }
+    let dominant = a
+        .format_buckets
+        .iter()
+        .max_by(|x, y| x.share_pct.total_cmp(&y.share_pct))
+        .filter(|b| b.share_pct > 0.0)
+        .map(|b| format!(" Most of your time goes to {} videos", b.label))
+        .unwrap_or_else(|| " Watch videos to discover your preferred length".to_string());
+    fmt_lines.push(Line::from(Span::styled(
+        dominant,
+        Style::default().fg(theme.secondary),
+    )));
+    frame.render_widget(Paragraph::new(fmt_lines), fmt_inner);
+
+    // Right: SponsorBlock Impact Breakdown
+    let sb_blk = Block::default()
+        .title(Span::styled(
+            " Ads & Sponsors Skipped ",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.border_idle));
+    let sb_inner = sb_blk.inner(top[1]);
+    frame.render_widget(sb_blk, top[1]);
+
+    let sb_bar_w = (sb_inner.width as usize).saturating_sub(26).clamp(6, 16);
+    let mut sb_lines: Vec<Line> = Vec::new();
+    if a.sb_categories.is_empty() {
+        sb_lines.push(Line::from(Span::styled(
+            format!(
+                " Total skipped: {} (per-category stats fill in as you watch).",
+                format_mins_human(a.sponsorblock_saved_secs / 60.0)
+            ),
+            Style::default().fg(theme.text_dim),
+        )));
+    } else {
+        let max_sb = a
+            .sb_categories
+            .first()
+            .map(|c| c.saved_secs)
+            .unwrap_or(1.0)
+            .max(1.0);
+        for cat in a.sb_categories.iter().take(sb_inner.height as usize) {
+            let mut sp = vec![Span::styled(
+                format!(" {:<11} ", truncate_words(&cat.label, 11)),
+                Style::default().fg(theme.text),
+            )];
+            sp.extend(render_smooth_bar(
+                cat.saved_secs / max_sb,
+                sb_bar_w,
+                theme.accent,
+                Color::Rgb(54, 60, 78),
+            ));
+            sp.push(Span::styled(
+                format!(" {:>4.1}m ({:>2.0}%)", cat.saved_secs / 60.0, cat.share_pct),
+                Style::default().fg(theme.text_dim),
+            ));
+            sb_lines.push(Line::from(sp));
+        }
+    }
+    frame.render_widget(Paragraph::new(sb_lines), sb_inner);
+
+    // Bottom: Full Interactive Creator Leaderboard
+    let sort_lbl = format!("[s] Sort: {}", state.analysis_channel_sort.label());
+    let lb_blk = Block::default()
+        .title(Line::from(vec![
+            Span::styled(
+                " Creator Leaderboard (Enter to Open)  ",
+                Style::default()
+                    .fg(theme.secondary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{sort_lbl} "),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.border_idle));
+    // Register sort pill hitbox on the top border line
+    let sort_w = sort_lbl.chars().count() as u16;
+    state.analysis_hitboxes.push((
+        Rect::new(sections[1].x + 38, sections[1].y, sort_w, 1),
+        AnalysisHit::CycleChannelSort,
+    ));
+    let lb_inner = lb_blk.inner(sections[1]);
+    frame.render_widget(lb_blk, sections[1]);
+
+    let sorted = sort_channels_by(&state.analytics.top_channels, state.analysis_channel_sort);
+    if sorted.is_empty() {
+        frame.render_widget(
+            Paragraph::new(" No creator watch history in this period yet.")
+                .style(Style::default().fg(theme.text_dim)),
+            lb_inner,
+        );
+        return;
+    }
+
+    let max_hrs = sorted
+        .iter()
+        .map(|c| c.total_hours)
+        .fold(0.01f64, f64::max);
+    let lb_bar_w = 14usize.min((lb_inner.width as usize).saturating_sub(48).max(6));
+    let name_w = (lb_inner.width as usize)
+        .saturating_sub(lb_bar_w + 35)
+        .clamp(14, 34);
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        format!(
+            "  #  {:<w$}  {:<bw$}  {:>5}  {:>6}  {:>5}  {:>6}",
+            "Creator",
+            "Share",
+            "Vids",
+            "Time",
+            "Part",
+            "Finish",
+            w = name_w,
+            bw = lb_bar_w
+        ),
+        Style::default()
+            .fg(theme.text_dim)
+            .add_modifier(Modifier::BOLD),
+    ))];
+
+    let max_rows = (lb_inner.height as usize).saturating_sub(1);
+    let cursor = state.analysis_cursor.min(sorted.len().saturating_sub(1));
+    let start = cursor.saturating_sub(max_rows.saturating_sub(1));
+
+    for (vis_idx, (idx, c)) in sorted
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(max_rows)
+        .enumerate()
+    {
+        let selected = idx == cursor;
+        let row_y = lb_inner.y + 1 + vis_idx as u16;
+        state.analysis_hitboxes.push((
+            Rect::new(lb_inner.x, row_y, lb_inner.width, 1),
+            AnalysisHit::SelectChannel(idx),
+        ));
+        let mut sp = vec![
+            Span::styled(
+                format!("{}{:>2}. ", if selected { "▸" } else { " " }, idx + 1),
+                Style::default()
+                    .fg(if selected { theme.primary } else { theme.accent })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{:<w$}  ", truncate_words(&c.channel_name, name_w), w = name_w),
+                Style::default()
+                    .fg(if selected { theme.primary } else { theme.text })
+                    .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
+            ),
+        ];
+        sp.extend(render_smooth_bar(
+            c.total_hours / max_hrs,
+            lb_bar_w,
+            if selected { theme.primary } else { theme.secondary },
+            Color::Rgb(54, 60, 78),
+        ));
+        sp.push(Span::styled(
+            format!(
+                "  {:>4}v  {:>5.1}h  {:>4.0}%  {:>5.0}%",
+                c.video_count, c.total_hours, c.share_pct, c.finish_rate_pct
+            ),
+            Style::default().fg(if selected { theme.text } else { theme.text_dim }),
+        ));
+        lines.push(Line::from(sp));
+    }
+
+    frame.render_widget(Paragraph::new(lines), lb_inner);
 }
 
-fn render_habits_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
+fn render_watch_log_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
     let theme = state.base_theme();
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(9), Constraint::Min(9)])
+        .constraints([
+            Constraint::Length(8), // Top: 24-Hour Listening & Watching Rhythm
+            Constraint::Min(6),    // Bottom: Clean Interactive Recent Watch History
+        ])
         .split(area);
 
-    let top_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(sections[0]);
-
-    // Left: 24h Circadian Activity Bar Chart with axes
+    // Top: Readable 24-Hour Time-of-Day Chart
     let circ_blk = Block::default()
         .title(Span::styled(
-            " 24h Circadian Activity (Minutes by Local Hour) ",
+            " When You Watch (By Hour of Day) ",
             Style::default()
                 .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
@@ -931,32 +1017,27 @@ fn render_habits_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border_idle));
-    let circ_inner = circ_blk.inner(top_cols[0]);
-    frame.render_widget(circ_blk, top_cols[0]);
+    let circ_inner = circ_blk.inner(sections[0]);
+    frame.render_widget(circ_blk, sections[0]);
 
     let a = &state.analytics;
-    if circ_inner.height >= 5 && circ_inner.width >= 34 {
-        let rows_h = (circ_inner.height as usize).saturating_sub(2).clamp(2, 6);
-        let max_hr = a
-            .hourly_minutes
-            .iter()
-            .copied()
-            .fold(10.0f64, f64::max);
-        let bar_cols = 24usize;
-        let col_step = ((circ_inner.width.saturating_sub(8)) as usize / bar_cols).clamp(1, 2);
+    if circ_inner.height >= 4 && circ_inner.width >= 36 {
+        let rows_h = (circ_inner.height as usize).saturating_sub(2).clamp(2, 4);
+        let max_hr = a.hourly_minutes.iter().copied().fold(5.0f64, f64::max);
+        let step = ((circ_inner.width.saturating_sub(9)) as usize / 24).clamp(1, 3);
         let mut h_lines: Vec<Line> = Vec::new();
         for r in (0..rows_h).rev() {
             let tick = ((r + 1) as f64 / rows_h as f64) * max_hr;
-            let mut spans = vec![Span::styled(
-                format!("{:>4.0}m |", tick),
+            let mut sp = vec![Span::styled(
+                format!("{:>4.0}m │ ", tick),
                 Style::default().fg(theme.text_dim),
             )];
             for hr in 0..24 {
                 let ratio = (a.hourly_minutes[hr] / max_hr).clamp(0.0, 1.0) * (rows_h as f64);
                 let fill = ratio - (r as f64);
-                let ch = if fill >= 0.8 {
+                let ch = if fill >= 0.80 {
                     "█"
-                } else if fill >= 0.4 {
+                } else if fill >= 0.40 {
                     "▄"
                 } else if fill > 0.05 {
                     "▁"
@@ -969,93 +1050,61 @@ fn render_habits_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
                     12..=17 => theme.primary,
                     _ => theme.accent,
                 };
-                spans.push(Span::styled(
-                    format!("{}{}", ch, " ".repeat(col_step.saturating_sub(1))),
+                sp.push(Span::styled(
+                    format!("{}{}", ch, " ".repeat(step.saturating_sub(1))),
                     Style::default().fg(col),
                 ));
             }
-            h_lines.push(Line::from(spans));
+            h_lines.push(Line::from(sp));
         }
 
-        let mut x_axis = String::from("   0m +");
+        let mut x_axis = String::from("   0m └ ");
         for hr in 0..24 {
-            let ch_pair = if col_step >= 2 {
-                if hr % 3 == 0 {
-                    format!("{:02}", hr)
-                } else {
-                    "  ".to_string()
-                }
-            } else if hr % 6 == 0 {
-                format!("{}", (hr / 10) % 10)
-            } else {
-                "-".to_string()
+            let lbl = match hr {
+                0 => "12a",
+                6 => "6a ",
+                12 => "12p",
+                18 => "6p ",
+                _ => "",
             };
-            x_axis.push_str(&ch_pair);
+            if !lbl.is_empty() && step >= 3 {
+                x_axis.push_str(lbl);
+            } else if hr % 6 == 0 && step == 2 {
+                x_axis.push_str(&format!("{:02}", hr));
+            } else if hr % 6 == 0 && step == 1 {
+                x_axis.push_str(&format!("{}", hr / 10));
+            } else {
+                x_axis.push_str(&" ".repeat(step));
+            }
         }
         h_lines.push(Line::from(Span::styled(
             x_axis,
             Style::default().fg(theme.text_dim),
         )));
-        h_lines.push(Line::from(Span::styled(
-            format!(
-                " Peak: {}  |  Wkday {:.0}m/d vs Wkend {:.0}m/d",
-                a.peak_window_label, a.weekday_avg_mins, a.weekend_avg_mins
+        h_lines.push(Line::from(vec![
+            Span::styled(" Peak: ", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                viewer_persona_label(a),
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Style::default().fg(theme.text_dim),
-        )));
+            Span::styled(
+                format!(
+                    "  ·  Weekdays {}/d  vs  Weekends {}/d",
+                    format_mins_human(a.weekday_avg_mins),
+                    format_mins_human(a.weekend_avg_mins)
+                ),
+                Style::default().fg(theme.text_dim),
+            ),
+        ]));
         frame.render_widget(Paragraph::new(h_lines), circ_inner);
     }
 
-    // Right: 12-Week Habit Heatmap with Mon..Sun labels and legend
-    let heat_blk = Block::default()
-        .title(Span::styled(
-            " 12-Week Consistency Grid (Timed Sessions) ",
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.border_idle));
-    let heat_inner = heat_blk.inner(top_cols[1]);
-    frame.render_widget(heat_blk, top_cols[1]);
-
-    let dow_labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    let mut heat_lines: Vec<Line> = Vec::new();
-    for (dow, day_lbl) in dow_labels.iter().enumerate() {
-        let mut spans = vec![Span::styled(
-            format!(" {} ", day_lbl),
-            Style::default().fg(theme.text_dim),
-        )];
-        for wk in 0..12 {
-            let idx = wk * 7 + dow;
-            let mins = a.thermal_activity.get(idx).copied().unwrap_or(0);
-            let (ch, col) = match mins {
-                0 => ("· ", Color::Rgb(45, 50, 66)),
-                1..=20 => ("▪ ", Color::Rgb(56, 189, 248)),
-                21..=59 => ("▪ ", Color::Rgb(163, 230, 53)),
-                _ => ("█ ", Color::Rgb(251, 191, 36)),
-            };
-            spans.push(Span::styled(ch, Style::default().fg(col)));
-        }
-        heat_lines.push(Line::from(spans));
-    }
-    if heat_inner.height > 7 {
-        heat_lines.push(Line::from(vec![
-            Span::styled(" Less ", Style::default().fg(theme.text_dim)),
-            Span::styled("· ", Style::default().fg(Color::Rgb(45, 50, 66))),
-            Span::styled("▪ ", Style::default().fg(Color::Rgb(56, 189, 248))),
-            Span::styled("▪ ", Style::default().fg(Color::Rgb(163, 230, 53))),
-            Span::styled("█ ", Style::default().fg(Color::Rgb(251, 191, 36))),
-            Span::styled("More (>60m)", Style::default().fg(theme.text_dim)),
-        ]));
-    }
-    frame.render_widget(Paragraph::new(heat_lines), heat_inner);
-
-    // Bottom: Interactive Session Ledger
+    // Bottom: Interactive Recent Watch History
     let log_blk = Block::default()
         .title(Span::styled(
-            " Session Ledger (j/k Scroll · Enter Open Video Detail) ",
+            " Recent Watch History (Enter to Open Video) ",
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
@@ -1068,7 +1117,7 @@ fn render_habits_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
 
     if a.recent_watch_log.is_empty() {
         frame.render_widget(
-            Paragraph::new("No sessions in this range yet.")
+            Paragraph::new(" No watch sessions recorded in this period yet.")
                 .style(Style::default().fg(theme.text_dim)),
             log_inner,
         );
@@ -1080,16 +1129,17 @@ fn render_habits_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
         .min(a.recent_watch_log.len().saturating_sub(1));
     let ch_w = 18usize;
     let fixed_cols = 13 + 22 + ch_w;
-    let title_w = (log_inner.width as usize).saturating_sub(fixed_cols).clamp(16, 48);
+    let title_w = (log_inner.width as usize)
+        .saturating_sub(fixed_cols)
+        .clamp(16, 48);
     let mut rows_out: Vec<Line> = vec![Line::from(Span::styled(
         format!(
-            "  {:<11}  {:<tw$}  {:<cw$} {:>9} {:>4} {:>5}",
-            "Timestamp",
-            "Title",
+            "  {:<11}  {:<tw$}  {:<cw$} {:<11} {:>5}",
+            "When",
+            "Video",
             "Creator",
-            "Watch/Dur",
-            "Fin",
-            "Spd",
+            "Progress",
+            "Speed",
             tw = title_w,
             cw = ch_w
         ),
@@ -1115,19 +1165,7 @@ fn render_habits_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
             Rect::new(log_inner.x, row_y, log_inner.width, 1),
             AnalysisHit::SelectSession(idx),
         ));
-        let bg = if selected {
-            Color::Rgb(34, 41, 60)
-        } else {
-            Color::Reset
-        };
-        let ts_txt = format_clock_utc_approx(item.watched_at, tz);
-        let dur_m = (item.video_duration_secs / 60.0).round() as u64;
-        let wat_m = (item.watched_secs / 60.0).round() as u64;
-        let ratio_txt = if dur_m > 0 {
-            format!("{:>2}/{:>2}m", wat_m, dur_m)
-        } else {
-            format!("{:>2}m", wat_m)
-        };
+        let ts_txt = format_clock_local(item.watched_at, tz);
         let fin_pct = if item.completed {
             100
         } else if item.video_duration_secs > 1.0 {
@@ -1136,58 +1174,45 @@ fn render_habits_tab(frame: &mut Frame, state: &mut AppState, area: Rect) {
             0
         };
 
-        rows_out.push(Line::from(vec![
+        let mut sp = vec![
             Span::styled(
-                format!("{}{:<11}  ", if selected { ">" } else { " " }, ts_txt),
-                Style::default().fg(theme.accent).bg(bg),
+                format!("{}{:<11}  ", if selected { "▸" } else { " " }, ts_txt),
+                Style::default()
+                    .fg(if selected { theme.primary } else { theme.accent })
+                    .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
             ),
             Span::styled(
                 format!("{:<tw$}  ", truncate_words(&item.title, title_w), tw = title_w),
-                Style::default().fg(theme.text).bg(bg),
+                Style::default()
+                    .fg(if selected { theme.primary } else { theme.text })
+                    .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
             ),
             Span::styled(
-                format!(
-                    "{:<cw$} {:>9} {:>3}% {:>4.2}x",
-                    truncate_words(&item.channel_name, ch_w),
-                    ratio_txt,
-                    fin_pct,
-                    item.playback_speed,
-                    cw = ch_w
-                ),
-                Style::default().fg(theme.text_dim).bg(bg),
+                format!("{:<cw$} ", truncate_words(&item.channel_name, ch_w), cw = ch_w),
+                Style::default().fg(theme.text_dim),
             ),
-        ]));
+        ];
+        sp.extend(render_smooth_bar(
+            fin_pct as f64 / 100.0,
+            6,
+            if fin_pct >= 90 { theme.primary } else { theme.secondary },
+            Color::Rgb(54, 60, 78),
+        ));
+        sp.push(Span::styled(
+            format!(" {:>3}% {:>4.2}x", fin_pct, item.playback_speed),
+            Style::default().fg(if selected { theme.text } else { theme.text_dim }),
+        ));
+        rows_out.push(Line::from(sp));
     }
 
     frame.render_widget(Paragraph::new(rows_out), log_inner);
-}
-
-fn render_footer(frame: &mut Frame, state: &AppState, area: Rect) {
-    let theme = state.base_theme();
-    let extra = match state.analysis_tab {
-        AnalysisTab::Channels => " [s] Sort ·",
-        _ => "",
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!(" [1-3/Tab] View · [h/l] Range · [o] Source · [b/B] Budget ·{extra} [j/k] Select · [Enter] Open · "),
-                Style::default().fg(theme.text_dim),
-            ),
-            Span::styled("[r] Refresh", Style::default().fg(theme.primary)),
-            Span::styled(" · ", Style::default().fg(theme.divider)),
-            Span::styled("[Esc / A] Close", Style::default().fg(theme.text_dim)),
-        ]))
-        .alignment(Alignment::Center),
-        area,
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::db::user::TopChannelEntry;
+    use crate::db::user::{DailyPacePoint, ResumeItem, TopChannelEntry};
     use ratatui::{backend::TestBackend, Terminal};
 
     #[test]
@@ -1198,6 +1223,10 @@ mod tests {
         st.analytics.total_hours_watched = 11.4;
         st.analytics.today_watch_mins = 44.0;
         st.analytics.hourly_minutes[20] = 65.0;
+        st.analytics.daily_pace = vec![
+            DailyPacePoint { day_label: "Mon".into(), watch_mins: 35.0, is_today: false },
+            DailyPacePoint { day_label: "Tue".into(), watch_mins: 55.0, is_today: true },
+        ];
         st.analytics.format_buckets[2].video_count = 9;
         st.analytics.format_buckets[2].actual_hours = 5.4;
         st.analytics.format_buckets[2].share_pct = 47.4;
@@ -1210,17 +1239,30 @@ mod tests {
             share_pct: 17.0,
             finish_rate_pct: 85.0,
         });
+        st.analytics.resume_items.push(ResumeItem {
+            video_id: "vid1".into(),
+            title: "Rust Async Deep Dive".into(),
+            channel_id: Some("UC123".into()),
+            channel_name: "Fireship".into(),
+            position_secs: 420.0,
+            duration_secs: 1000.0,
+            progress_pct: 42.0,
+        });
 
         for tab in AnalysisTab::ALL {
             st.analysis_tab = tab;
-            let backend = TestBackend::new(120, 36);
+            let backend = TestBackend::new(124, 38);
             let mut term = Terminal::new(backend).unwrap();
             term.draw(|f| render_analytics_modal(f, &mut st)).unwrap();
             let buf = term.backend().buffer();
             let txt: String = buf.content().iter().map(|c| c.symbol()).collect();
-            assert!(txt.contains("PHAENNA ANALYSIS"));
+            assert!(txt.contains("PHAENNA PULSE"));
             assert!(!txt.contains('◐'));
             assert!(!txt.contains('⬛'));
+            // Ink & Frame transparency invariant: zero colored backgrounds anywhere in the dashboard
+            for cell in buf.content() {
+                assert_eq!(cell.bg, Color::Reset, "unexpected solid bg {:?} on '{}'", cell.bg, cell.symbol());
+            }
         }
     }
 

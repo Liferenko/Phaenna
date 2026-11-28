@@ -26,8 +26,7 @@ pub fn render_calendar_modal(frame: &mut Frame, state: &mut AppState) {
                 state.calendar_filter.label()
             ),
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.secondary)
+                .fg(theme.secondary)
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -85,8 +84,7 @@ pub fn render_calendar_modal(frame: &mut Frame, state: &mut AppState) {
         );
         let st = if is_cur {
             Style::default()
-                .fg(Color::Black)
-                .bg(theme.primary)
+                .fg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         } else if is_today {
             Style::default()
@@ -183,7 +181,7 @@ pub fn render_calendar_modal(frame: &mut Frame, state: &mut AppState) {
             .take(max_vis)
         {
             let sel = i == cur;
-            let bg = if sel { Color::Rgb(34, 42, 58) } else { Color::Reset };
+            let bg = if sel { Color::Reset } else { Color::Reset };
             let badge = if entry.is_watched {
                 Span::styled("[OK] ", Style::default().fg(theme.accent).bg(bg))
             } else if entry.is_watch_later {

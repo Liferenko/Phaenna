@@ -1784,11 +1784,68 @@ pub fn parse_innertube_comments_json(root: &serde_json::Value) -> CommentsPage {
     }
 }
 
-/// Fetch YouTube comments for a video via InnerTube `/next` + continuation payload.
+fn find_newest_comments_continuation(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::Object(map) => {
+            if let Some(items) = map
+                .get("sortFilterSubMenuRenderer")
+                .and_then(|s| s.get("subMenuItems"))
+                .and_then(|a| a.as_array())
+            {
+                // Prefer item explicitly labeled "Newest" (case-insensitive), else fall back to 2nd item
+                let newest_item = items
+                    .iter()
+                    .find(|it| {
+                        it.get("title")
+                            .and_then(|t| t.as_str())
+                            .is_some_and(|s| s.to_ascii_lowercase().contains("newest"))
+                    })
+                    .or_else(|| items.get(1));
+                if let Some(tok) = newest_item.and_then(|it| {
+                    it.pointer("/serviceEndpoint/continuationCommand/token")
+                        .or_else(|| it.pointer("/continuation/reloadContinuationData/continuation"))
+                        .and_then(|t| t.as_str())
+                }) {
+                    if !tok.is_empty() {
+                        return Some(tok.to_string());
+                    }
+                }
+            }
+            for child in map.values() {
+                if let Some(found) = find_newest_comments_continuation(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        serde_json::Value::Array(arr) => {
+            for child in arr {
+                if let Some(found) = find_newest_comments_continuation(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Fetch YouTube comments for a video via InnerTube `/next` + multi-page continuation payload.
 pub async fn fetch_video_comments(
     client: &reqwest::Client,
     session: Option<&GoogleAccountSession>,
     video_id: &str,
+) -> Result<CommentsPage> {
+    fetch_video_comments_with_options(client, session, video_id, false, 12).await
+}
+
+/// Fetch multiple pages of YouTube comments (up to `max_pages`, optionally sorted by Newest first).
+pub async fn fetch_video_comments_with_options(
+    client: &reqwest::Client,
+    session: Option<&GoogleAccountSession>,
+    video_id: &str,
+    sort_newest: bool,
+    max_pages: usize,
 ) -> Result<CommentsPage> {
     let clean_id = video_id.trim_start_matches("RD");
     let init_payload = serde_json::json!({
@@ -1825,7 +1882,15 @@ pub async fn fetch_video_comments(
         page.create_comment_params = init_create_params;
     }
 
-    if let Some(cont_tok) = find_comments_continuation_in_next(&init_json) {
+    let mut seen_ids: HashSet<String> = page.comments.iter().map(|c| c.id.clone()).collect();
+    let mut next_tok = find_comments_continuation_in_next(&init_json);
+    let mut switched_to_newest = false;
+    let limit = max_pages.clamp(1, 20);
+
+    for _ in 0..limit {
+        let Some(cont_tok) = next_tok.take() else {
+            break;
+        };
         let cont_payload = serde_json::json!({
             "context": {
                 "client": {
@@ -1841,20 +1906,44 @@ pub async fn fetch_video_comments(
             .post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false")
             .timeout(std::time::Duration::from_secs(10))
             .json(&cont_payload);
-        if let Ok(cont_resp) = apply_innertube_web_headers(cont_req, session).send().await {
-            if cont_resp.status().is_success() {
-                if let Ok(cont_json) = cont_resp.json::<serde_json::Value>().await {
-                    let next_page = parse_innertube_comments_json(&cont_json);
-                    if !next_page.comments.is_empty() {
-                        page.comments = next_page.comments;
-                    }
-                    if next_page.create_comment_params.is_some() {
-                        page.create_comment_params = next_page.create_comment_params;
-                    }
-                    page.continuation = next_page.continuation;
-                }
+        let Ok(cont_resp) = apply_innertube_web_headers(cont_req, session).send().await else {
+            break;
+        };
+        if !cont_resp.status().is_success() {
+            break;
+        }
+        let Ok(cont_json) = cont_resp.json::<serde_json::Value>().await else {
+            break;
+        };
+
+        // On page 1, if caller asked for Newest first and YouTube returned a Newest sort token, switch to it!
+        if sort_newest && !switched_to_newest {
+            if let Some(newest_tok) = find_newest_comments_continuation(&cont_json) {
+                switched_to_newest = true;
+                page.comments.clear();
+                seen_ids.clear();
+                next_tok = Some(newest_tok);
+                continue;
+            }
+            switched_to_newest = true;
+        }
+
+        let next_page = parse_innertube_comments_json(&cont_json);
+        if next_page.create_comment_params.is_some() {
+            page.create_comment_params = next_page.create_comment_params;
+        }
+        let mut added = 0usize;
+        for c in next_page.comments {
+            if seen_ids.insert(c.id.clone()) {
+                page.comments.push(c);
+                added += 1;
             }
         }
+        page.continuation = next_page.continuation.clone();
+        if added == 0 {
+            break;
+        }
+        next_tok = next_page.continuation;
     }
 
     Ok(page)

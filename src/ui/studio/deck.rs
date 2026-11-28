@@ -1,7 +1,7 @@
 //! Page 1 — `[1] Deck`: Overview Bento KPIs, Precision Speed/Scrub/A-B/Sleep/Session Console,
 //! 6-Channel Picture Equalizer w/ Grade Presets, Live Tone Curve + Scope, & Zero-Copy GPU Geometry.
 
-use crate::config::{PerformanceMode, PicturePreset, Quality};
+use crate::config::{PicturePreset, Quality};
 use crate::state::{AppState, PlayOptionsHit, SleepTimerMode};
 use crate::ui::studio::widgets::{
     compute_luma_scope, format_hms, format_speed_bps, mode_badge_color, push_pane_hit,
@@ -24,8 +24,7 @@ pub fn render_deck_page(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(4), // Top 4 Bento KPI cards
-            Constraint::Min(10),   // Main 2-column Deck + Picture EQ
-            Constraint::Length(3), // Bottom Quick Engine Presets strip
+            Constraint::Min(10),   // Main 2-column Deck + Picture EQ (Engine Mode lives on [3] Mastering & GPU)
         ])
         .split(area);
 
@@ -38,7 +37,6 @@ pub fn render_deck_page(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
     render_transport_session_pane(frame, cols[0], state);
     render_picture_eq_pane(frame, cols[1], state);
-    render_quick_presets_strip(frame, rows[2], state);
 }
 
 fn sleep_countdown_label(state: &AppState) -> Option<String> {
@@ -1339,71 +1337,4 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
     render_inline_pills(frame, foot_r, Some((" ", Style::default())), &foot_pills, hits);
 
     push_pane_hit(hits, area, 1);
-}
-
-fn render_quick_presets_strip(frame: &mut Frame, area: Rect, state: &mut AppState) {
-    let theme = *state.base_theme();
-    let blk = section_block(" Quick Engine Mode & Pipeline Presets ", false, &theme);
-    let inner = blk.inner(area);
-    frame.render_widget(blk, area);
-    if inner.width < 30 || inner.height == 0 {
-        return;
-    }
-
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(10), // " Mode[m]: "
-            Constraint::Length(13), // ECO
-            Constraint::Length(13), // BAL
-            Constraint::Length(13), // MAX
-            Constraint::Length(13), // MAN
-            Constraint::Min(14),    // Shader + Net pills
-        ])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            " Mode[m]: ",
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        )),
-        cols[0],
-    );
-
-    let hints = ["ECO ~350M", "BAL ~650M", "MAX ~1.4G", "MAN Custom"];
-    let hits = &mut state.live_playback.play_hitboxes;
-    for (idx, pm) in PerformanceMode::ALL.iter().enumerate() {
-        let active = *pm == state.config.performance_mode;
-        let col = mode_badge_color(*pm);
-        let lbl = format!(" {} ", hints[idx]);
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                lbl,
-                if active {
-                    Style::default()
-                        .fg(col)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.text_dim)
-                },
-            )),
-            cols[idx + 1],
-        );
-        hits.push((cols[idx + 1], PlayOptionsHit::SetPerformanceMode(*pm)));
-    }
-
-    let right_txt = format!(
-        " Shader[s]: {} | {}",
-        state.config.shader_mode.short_label(),
-        state.config.network_mode.short_badge()
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            truncate_words(&right_txt, cols[5].width as usize),
-            Style::default().fg(theme.secondary),
-        )),
-        cols[5],
-    );
 }

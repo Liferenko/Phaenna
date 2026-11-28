@@ -65,6 +65,10 @@ pub fn render_app(frame: &mut Frame, state: &mut AppState) {
         help::render_music_context_menu(frame, state);
     }
 
+    if state.playlist_prompt.is_some() {
+        help::render_playlist_prompt_modal(frame, state);
+    }
+
     if let Some((ref msg, _)) = state.toast {
         help::render_toast(frame, msg, state);
     }

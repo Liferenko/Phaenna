@@ -182,6 +182,7 @@ pub enum AppMessage {
         session_id: u64,
         video_id: String,
         sort_newest: bool,
+        force_refresh: bool,
     },
     OverlayPostComment {
         session_id: u64,

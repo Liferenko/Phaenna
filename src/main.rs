@@ -14,7 +14,7 @@ use crate::api::dislike::fetch_dislikes;
 use crate::api::innertube::{
     browse_id_for_feed_key, fetch_channel_rss, fetch_channel_shorts, fetch_comment_replies,
     fetch_innertube_shelf, fetch_innertube_video_details, fetch_search_suggestions,
-    fetch_suggested_shorts, fetch_video_card_enrichment, fetch_video_comments,
+    fetch_suggested_shorts, fetch_video_card_enrichment,
     innertube_edit_watch_later, post_comment_reply, post_video_comment,
     report_youtube_watch_progress, search_innertube, send_video_vote, SearchChannelCard,
     VideoComment, VideoVote,
@@ -2052,7 +2052,8 @@ async fn handle_app_message(
                     }
                 }
                 state.overlay_comments = merged_ov;
-                push_overlay_comments_to_mpv(state, false);
+                let newest = state.overlay_comments_sort_newest;
+                push_overlay_comments_to_mpv(state, newest);
             }
 
             if state
@@ -2437,9 +2438,13 @@ async fn handle_app_message(
             session_id,
             video_id,
             sort_newest,
+            force_refresh,
         } => {
             if session_id == state.active_session_id {
-                if !state.overlay_comments.is_empty()
+                state.overlay_comments_sort_newest = sort_newest;
+                if !force_refresh
+                    && !sort_newest
+                    && !state.overlay_comments.is_empty()
                     && state
                         .overlay_comments_video_id
                         .as_deref()
@@ -2449,7 +2454,14 @@ async fn handle_app_message(
                 {
                     push_overlay_comments_to_mpv(state, sort_newest);
                 } else {
-                    spawn_overlay_comments_fetch(video_id, state, pool, tx, client);
+                    spawn_overlay_comments_fetch_opts(
+                        video_id,
+                        sort_newest,
+                        state,
+                        pool,
+                        tx,
+                        client,
+                    );
                 }
             }
         }
@@ -3486,6 +3498,17 @@ fn spawn_overlay_comments_fetch(
     tx: &mpsc::Sender<AppMessage>,
     client: &reqwest::Client,
 ) {
+    spawn_overlay_comments_fetch_opts(vid_id, false, state, pool, tx, client);
+}
+
+fn spawn_overlay_comments_fetch_opts(
+    vid_id: String,
+    sort_newest: bool,
+    state: &AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
     let c_cm = client.clone();
     let p_cm = pool.clone();
     let tx_cm = tx.clone();
@@ -3495,7 +3518,10 @@ fn spawn_overlay_comments_fetch(
             .await
             .unwrap_or_default();
         let mut create_params = None;
-        if let Ok(page) = fetch_video_comments(&c_cm, sess_cm.as_ref(), &vid_id).await {
+        if let Ok(page) =
+            api::innertube::fetch_video_comments_with_options(&c_cm, sess_cm.as_ref(), &vid_id, sort_newest, 15)
+                .await
+        {
             create_params = page.create_comment_params;
             for c in page.comments {
                 if !combined.iter().any(|existing| existing.id == c.id) {
@@ -9453,6 +9479,162 @@ async fn execute_music_context_action(
         (MusicContextAction::RemoveFromKaraoke, MusicContextTarget::KaraokeTrack(idx, _)) => {
             karaoke_ops::handle_karaoke_hit(KaraokeHit::RemoveItem(idx), state, pool, tx, client).await;
         }
+        // Album / Playlist Popup Track right-click actions
+        (MusicContextAction::PlayNow, MusicContextTarget::AlbumPopupTrack(t_idx, _)) => {
+            apply_album_popup_hit(YtmAlbumPopupHit::PlayTrack(t_idx), state, pool, tx, client).await;
+        }
+        (MusicContextAction::PlayNext, MusicContextTarget::AlbumPopupTrack(_, tr)) => {
+            let insert_pos = (state.music.queue_index + 1).min(state.music.queue.len());
+            state.music.queue.insert(insert_pos, tr.clone());
+            state.show_toast(format!("Playing next: {}", tr.title));
+        }
+        (MusicContextAction::AddToQueue, MusicContextTarget::AlbumPopupTrack(_, tr)) => {
+            state.music.queue.push(tr.clone());
+            state.show_toast(format!("Added '{}' to queue", tr.title));
+        }
+        (MusicContextAction::StartRadio, MusicContextTarget::AlbumPopupTrack(_, tr)) => {
+            state.music.queue = vec![tr];
+            state.music.queue_index = 0;
+            play_music_track_at(0, None, true, state, pool, tx, client).await;
+            state.show_toast("Started Radio Mix");
+        }
+        (MusicContextAction::AddToKaraoke, MusicContextTarget::AlbumPopupTrack(_, tr)) => {
+            karaoke_ops::send_tracks_to_karaoke(vec![tr], state, pool, tx, client).await;
+        }
+        (MusicContextAction::ToggleLike, MusicContextTarget::AlbumPopupTrack(_, tr)) => {
+            toggle_music_track_like(tr.video_id, state, client);
+        }
+        (MusicContextAction::RemoveFromPlaylist, MusicContextTarget::AlbumPopupTrack(t_idx, tr)) => {
+            let pl_id = state.music.album_popup.browse_id.clone();
+            if let Some(ref mut page) = state.music.album_popup.page {
+                if t_idx < page.tracks.len() {
+                    page.tracks.remove(t_idx);
+                }
+            }
+            if let Some(sess) = state.auth_vault.active_account().cloned() {
+                let c = client.clone();
+                let vid = tr.video_id.clone();
+                tokio::spawn(async move {
+                    let _ = api::ytmusic::remove_from_ytm_playlist(&c, &sess, &pl_id, &vid).await;
+                });
+                state.show_toast(format!("Removed '{}' from playlist", tr.title));
+            } else {
+                state.show_toast("Sign in [L] to edit YouTube Music playlists");
+            }
+        }
+        // Left Sidebar Playlist / Album right-click actions
+        (MusicContextAction::OpenItem, MusicContextTarget::SidebarPlaylist(_, it)) => {
+            if let Some(bid) = it.browse_id {
+                open_music_album_popup(it.title, bid, it.params, false, state, tx, client);
+            }
+        }
+        (MusicContextAction::PlayNow, MusicContextTarget::SidebarPlaylist(_, it)) => {
+            if let Some(bid) = it.browse_id.clone() {
+                let sess = state.auth_vault.active_account().cloned();
+                if let Ok(page) = api::ytmusic::fetch_ytm_browse(client, sess.as_ref(), &bid, it.params.as_deref(), None).await {
+                    let q = prepare_popup_queue(&page, &bid, page.header_playlist_id.as_deref());
+                    if !q.is_empty() {
+                        state.music.queue = q;
+                        state.music.queue_index = 0;
+                        play_music_track_at(0, None, false, state, pool, tx, client).await;
+                        state.show_toast(format!("Playing '{}'", it.title));
+                    } else {
+                        open_music_album_popup(it.title, bid, it.params, false, state, tx, client);
+                    }
+                }
+            }
+        }
+        (MusicContextAction::ShufflePlay, MusicContextTarget::SidebarPlaylist(_, it)) => {
+            if let Some(bid) = it.browse_id.clone() {
+                let sess = state.auth_vault.active_account().cloned();
+                if let Ok(page) = api::ytmusic::fetch_ytm_browse(client, sess.as_ref(), &bid, it.params.as_deref(), None).await {
+                    let mut q = prepare_popup_queue(&page, &bid, page.header_playlist_id.as_deref());
+                    if !q.is_empty() {
+                        use rand::seq::SliceRandom;
+                        let mut rng = rand::thread_rng();
+                        q.shuffle(&mut rng);
+                        state.music.queue = q;
+                        state.music.queue_index = 0;
+                        play_music_track_at(0, None, false, state, pool, tx, client).await;
+                        state.show_toast(format!("Shuffling '{}'", it.title));
+                    }
+                }
+            }
+        }
+        (MusicContextAction::AddToQueue, MusicContextTarget::SidebarPlaylist(_, it)) => {
+            if let Some(bid) = it.browse_id.clone() {
+                let sess = state.auth_vault.active_account().cloned();
+                if let Ok(page) = api::ytmusic::fetch_ytm_browse(client, sess.as_ref(), &bid, it.params.as_deref(), None).await {
+                    let q = prepare_popup_queue(&page, &bid, page.header_playlist_id.as_deref());
+                    let count = q.len();
+                    state.music.queue.extend(q);
+                    state.show_toast(format!("Added {count} tracks from '{}' to queue", it.title));
+                }
+            }
+        }
+        (MusicContextAction::SendAllToKaraoke, MusicContextTarget::SidebarPlaylist(_, it)) => {
+            if let Some(bid) = it.browse_id.clone() {
+                let sess = state.auth_vault.active_account().cloned();
+                if let Ok(page) = api::ytmusic::fetch_ytm_browse(client, sess.as_ref(), &bid, it.params.as_deref(), None).await {
+                    let q = prepare_popup_queue(&page, &bid, page.header_playlist_id.as_deref());
+                    if !q.is_empty() {
+                        karaoke_ops::send_tracks_to_karaoke(q, state, pool, tx, client).await;
+                    } else {
+                        state.show_toast("No playable tracks found in playlist");
+                    }
+                }
+            }
+        }
+        (MusicContextAction::CreatePlaylist, _) => {
+            if state.auth_vault.active_account().is_none() {
+                state.show_toast("Sign in [L] to create YouTube Music playlists");
+            } else {
+                state.playlist_prompt = Some(crate::state::PlaylistPromptState {
+                    kind: crate::state::PlaylistPromptKind::Create,
+                    input: String::new(),
+                    privacy_idx: 0,
+                });
+            }
+        }
+        (MusicContextAction::RenamePlaylist, MusicContextTarget::SidebarPlaylist(_, it)) => {
+            if state.auth_vault.active_account().is_none() {
+                state.show_toast("Sign in [L] to rename playlists");
+            } else if let Some(pid) = it.browse_id.or(it.playlist_id) {
+                state.playlist_prompt = Some(crate::state::PlaylistPromptState {
+                    kind: crate::state::PlaylistPromptKind::Rename { playlist_id: pid },
+                    input: it.title,
+                    privacy_idx: 0,
+                });
+            }
+        }
+        (MusicContextAction::DeletePlaylist, MusicContextTarget::SidebarPlaylist(idx, it)) => {
+            if let Some(sess) = state.auth_vault.active_account().cloned() {
+                if let Some(pid) = it.browse_id.clone().or_else(|| it.playlist_id.clone()) {
+                    // Optimistically remove from local sidebar library_page
+                    if let Some(ref mut lib) = state.music.library_page {
+                        let mut seen = 0usize;
+                        for shelf in &mut lib.shelves {
+                            if idx >= seen && idx < seen + shelf.items.len() {
+                                shelf.items.remove(idx - seen);
+                                break;
+                            }
+                            seen += shelf.items.len();
+                        }
+                    }
+                    let c = client.clone();
+                    tokio::spawn(async move {
+                        let _ = api::ytmusic::delete_ytm_playlist(&c, &sess, &pid).await;
+                    });
+                    state.show_toast(format!("Deleted playlist '{}'", it.title));
+                }
+            } else {
+                state.show_toast("Sign in [L] to delete playlists");
+            }
+        }
+        (MusicContextAction::RefreshLibrary, _) => {
+            ensure_music_section_loaded(YtmSection::Library, true, state, tx, client);
+            state.show_toast("Refreshing YouTube Music library...");
+        }
         _ => {}
     }
 }
@@ -9856,8 +10038,89 @@ async fn handle_mouse_event(
                 }
             }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right)) {
-                state.overlay = ActiveOverlay::None;
-                state.kitty_flush_needed = true;
+                if let Some((_, hit)) = state
+                    .music
+                    .album_popup
+                    .hitboxes
+                    .iter()
+                    .rev()
+                    .find(|(r, h)| {
+                        matches!(
+                            h,
+                            YtmAlbumPopupHit::SelectRow(_)
+                                | YtmAlbumPopupHit::PlayTrack(_)
+                                | YtmAlbumPopupHit::OpenItem(_)
+                        ) && in_rect(*r)
+                    })
+                    .copied()
+                {
+                    let target = match hit {
+                        YtmAlbumPopupHit::PlayTrack(t_idx) => state
+                            .music
+                            .album_popup
+                            .page
+                            .as_ref()
+                            .and_then(|p| p.tracks.get(t_idx).cloned())
+                            .map(|tr| crate::state::MusicContextTarget::AlbumPopupTrack(t_idx, tr)),
+                        YtmAlbumPopupHit::OpenItem(i_idx) => state
+                            .music
+                            .album_popup
+                            .page
+                            .as_ref()
+                            .and_then(|p| {
+                                p.shelves
+                                    .iter()
+                                    .flat_map(|s| s.items.iter())
+                                    .nth(i_idx)
+                                    .cloned()
+                            })
+                            .map(|it| crate::state::MusicContextTarget::ShelfItem(i_idx, it)),
+                        YtmAlbumPopupHit::SelectRow(sel_idx) => {
+                            state.music.album_popup.cursor = sel_idx;
+                            state.music.album_popup.page.as_ref().and_then(|p| {
+                                match ui::music::popup_target_for_cursor(
+                                    p,
+                                    state.music.album_popup.section_filter,
+                                    sel_idx,
+                                ) {
+                                    Some((YtmAlbumPopupHit::PlayTrack(t_idx), _)) => p
+                                        .tracks
+                                        .get(t_idx)
+                                        .cloned()
+                                        .map(|tr| {
+                                            crate::state::MusicContextTarget::AlbumPopupTrack(
+                                                t_idx, tr,
+                                            )
+                                        }),
+                                    Some((YtmAlbumPopupHit::OpenItem(i_idx), _)) => p
+                                        .shelves
+                                        .iter()
+                                        .flat_map(|s| s.items.iter())
+                                        .nth(i_idx)
+                                        .cloned()
+                                        .map(|it| {
+                                            crate::state::MusicContextTarget::ShelfItem(i_idx, it)
+                                        }),
+                                    _ => None,
+                                }
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(ctx_target) = target {
+                        state.open_music_context_menu(ctx_target, mouse.column, mouse.row);
+                        return true;
+                    }
+                }
+                if let Some(modal) =
+                    crate::state::active_modal_rect(frame_area, ActiveOverlay::MusicAlbum)
+                {
+                    if !in_rect(modal) {
+                        state.overlay = ActiveOverlay::None;
+                        state.kitty_flush_needed = true;
+                        return true;
+                    }
+                }
                 return true;
             }
             if matches!(mouse.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) {
@@ -10636,8 +10899,12 @@ async fn handle_mouse_event(
                     .iter()
                     .rev()
                     .find(|(r, h)| {
-                        matches!(h, MusicHit::SelectItem(_) | MusicHit::SelectQueueTrack(_))
-                            && in_rect(*r)
+                        matches!(
+                            h,
+                            MusicHit::SelectItem(_)
+                                | MusicHit::SelectQueueTrack(_)
+                                | MusicHit::OpenSidebarPlaylist(_)
+                        ) && in_rect(*r)
                     })
                     .copied()
                 {
@@ -10665,8 +10932,32 @@ async fn handle_mouse_event(
                                 return true;
                             }
                         }
+                        MusicHit::OpenSidebarPlaylist(idx) => {
+                            let lib_item = state.music.library_page.as_ref().and_then(|p| {
+                                p.shelves
+                                    .iter()
+                                    .flat_map(|s| s.items.iter())
+                                    .nth(idx)
+                                    .cloned()
+                            });
+                            if let Some(it) = lib_item {
+                                state.open_music_context_menu(
+                                    crate::state::MusicContextTarget::SidebarPlaylist(idx, it),
+                                    mouse.column,
+                                    mouse.row,
+                                );
+                                return true;
+                            }
+                        }
                         _ => {}
                     }
+                } else if in_rect(state.music.sidebar_rect) {
+                    state.open_music_context_menu(
+                        crate::state::MusicContextTarget::SidebarEmpty,
+                        mouse.column,
+                        mouse.row,
+                    );
+                    return true;
                 }
             } else {
                 let videos = state.current_filtered_videos();
@@ -10784,6 +11075,75 @@ async fn handle_key_event(
                     state.context_menu = None;
                     state.kitty_flush_needed = true;
                     execute_context_menu_action(act, vid, state, pool, tx, client).await;
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
+    // 0c. Active Create / Rename Playlist prompt captures keyboard first
+    if let Some(prompt) = state.playlist_prompt.clone() {
+        match code {
+            KeyCode::Esc => {
+                state.playlist_prompt = None;
+                state.kitty_flush_needed = true;
+            }
+            KeyCode::Tab => {
+                if let Some(ref mut p) = state.playlist_prompt {
+                    if matches!(p.kind, crate::state::PlaylistPromptKind::Create) {
+                        p.privacy_idx = (p.privacy_idx + 1) % 3;
+                    }
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(ref mut p) = state.playlist_prompt {
+                    p.input.pop();
+                }
+            }
+            KeyCode::Char(c) => {
+                if let Some(ref mut p) = state.playlist_prompt {
+                    if p.input.chars().count() < 80 {
+                        p.input.push(c);
+                    }
+                }
+            }
+            KeyCode::Enter => {
+                let name = prompt.input.trim().to_string();
+                state.playlist_prompt = None;
+                state.kitty_flush_needed = true;
+                if !name.is_empty() {
+                    if let Some(sess) = state.auth_vault.active_account().cloned() {
+                        match prompt.kind {
+                            crate::state::PlaylistPromptKind::Create => {
+                                let priv_str = match prompt.privacy_idx {
+                                    1 => "UNLISTED",
+                                    2 => "PUBLIC",
+                                    _ => "PRIVATE",
+                                };
+                                match api::ytmusic::create_ytm_playlist(client, &sess, &name, priv_str).await {
+                                    Ok(_) => {
+                                        state.show_toast(format!("Created playlist '{name}'"));
+                                        ensure_music_section_loaded(YtmSection::Library, true, state, tx, client);
+                                    }
+                                    Err(e) => {
+                                        state.show_toast(format!("Could not create playlist: {e}"));
+                                    }
+                                }
+                            }
+                            crate::state::PlaylistPromptKind::Rename { playlist_id } => {
+                                match api::ytmusic::rename_ytm_playlist(client, &sess, &playlist_id, &name).await {
+                                    Ok(_) => {
+                                        state.show_toast(format!("Renamed playlist to '{name}'"));
+                                        ensure_music_section_loaded(YtmSection::Library, true, state, tx, client);
+                                    }
+                                    Err(e) => {
+                                        state.show_toast(format!("Could not rename playlist: {e}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             _ => {}

@@ -59,24 +59,22 @@ pub fn render_now_playing_bar(frame: &mut Frame, area: Rect, state: &mut AppStat
     } else {
         format!("{}%", state.live_playback.volume)
     };
-    let shader_lbl = format!("[{}]", state.config.shader_mode.short_label());
     let is_live_str = state.live_playback.is_live_stream;
     let time_lbl = if is_live_str {
         let lag = state.live_playback.live_edge_lag_secs(state.active_playback_pos);
-        format!("Edge:-{lag:.1}s Buf:{:.1}s", state.live_playback.cache_ahead_secs)
+        format!("Live (-{lag:.0}s)")
     } else if state.live_playback.paused_for_cache {
         format!(
-            "{}/{} BUF:{}%",
+            "{}/{} Buffering {}%",
             format_hms(state.active_playback_pos),
             format_hms(state.active_playback_dur.max(0.0)),
             state.live_playback.buffering_pct.clamp(0, 100)
         )
     } else {
         format!(
-            "{}/{} Buf:{:.0}s",
+            "{}/{}",
             format_hms(state.active_playback_pos),
             format_hms(state.active_playback_dur.max(0.0)),
-            state.live_playback.cache_ahead_secs
         )
     };
 
@@ -126,33 +124,7 @@ pub fn render_now_playing_bar(frame: &mut Frame, area: Rect, state: &mut AppStat
         ("[-]".to_string(), Style::default().fg(theme.secondary).bg(bg), Some(NowPlayingHit::VolumeDelta(-5))),
         (vol_lbl, Style::default().fg(theme.text).bg(bg), Some(NowPlayingHit::ToggleMute)),
         ("[+] ".to_string(), Style::default().fg(theme.secondary).bg(bg), Some(NowPlayingHit::VolumeDelta(5))),
-        (
-            format!("[{}]", state.config.performance_mode.short_badge()),
-            Style::default().fg(Color::Rgb(56, 189, 248)).bg(bg).add_modifier(Modifier::BOLD),
-            Some(NowPlayingHit::CyclePerfMode),
-        ),
-        (" ".to_string(), Style::default().bg(bg), None),
-        (
-            format!("[{}]", state.config.network_mode.short_badge()),
-            Style::default()
-                .fg(if state.config.network_mode.is_congested() {
-                    Color::Rgb(251, 191, 36)
-                } else {
-                    theme.text_dim
-                })
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
-            Some(NowPlayingHit::CycleNetworkMode),
-        ),
-        (" ".to_string(), Style::default().bg(bg), None),
-        (
-            format!("[{}]", state.config.motion_mode.short_badge()),
-            Style::default().fg(theme.secondary).bg(bg).add_modifier(Modifier::BOLD),
-            Some(NowPlayingHit::CycleMotion),
-        ),
-        (" ".to_string(), Style::default().bg(bg), None),
-        (shader_lbl, Style::default().fg(theme.primary).bg(bg), Some(NowPlayingHit::CycleShader)),
-        (" [Studio(p)]".to_string(), Style::default().fg(theme.accent).bg(bg).add_modifier(Modifier::BOLD), Some(NowPlayingHit::OpenStudio)),
+        ("[Studio(p)]".to_string(), Style::default().fg(theme.accent).bg(bg).add_modifier(Modifier::BOLD), Some(NowPlayingHit::OpenStudio)),
         (" [Stop] ".to_string(), Style::default().fg(Color::Rgb(239, 68, 68)).bg(bg).add_modifier(Modifier::BOLD), Some(NowPlayingHit::StopPlayer)),
     ]);
 
@@ -356,7 +328,7 @@ mod tests {
             let mut term = Terminal::new(TestBackend::new(136, 36)).unwrap();
             term.draw(|f| render_studio_modal(f, &mut pre)).unwrap();
             let txt = buffer_text(&term);
-            assert!(txt.contains("[PRE-LAUNCH]"));
+            assert!(txt.contains("[READY]"));
             assert!(!pre.live_playback.play_hitboxes.is_empty());
         }
 
@@ -365,8 +337,8 @@ mod tests {
             (StudioPage::StreamNet, "Resolved Bitrate Ladder vs Throughput"),
             (StudioPage::MasteringGpu, "Active GPU Signal-Flow Pipeline"),
             (StudioPage::AudioSync, "10-Band Interactive Graphic Equalizer"),
-            (StudioPage::CaptionsSkip, "Ad-Block & SponsorBlock Shield Engine"),
-            (StudioPage::LiveTelemetry, "60s Throughput vs Video Bitrate"),
+            (StudioPage::CaptionsSkip, "Ad & Sponsor Skipper"),
+            (StudioPage::LiveTelemetry, "Live Connection Speed"),
         ];
 
         for (w, h) in [(100, 28), (136, 36), (160, 44)] {
@@ -379,7 +351,7 @@ mod tests {
                 let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
                 term.draw(|f| render_studio_modal(f, &mut st)).unwrap();
                 let txt = buffer_text(&term);
-                assert!(txt.contains("[LIVE mpv IPC]"), "Missing IPC badge on {page:?}");
+                assert!(txt.contains("[LIVE]"), "Missing LIVE badge on {page:?}");
                 assert!(
                     txt.contains(marker),
                     "Missing '{marker}' on {page:?} at {w}x{h}"
@@ -517,11 +489,11 @@ mod tests {
             ),
             (
                 StudioPage::CaptionsSkip,
-                vec!["Lang :", "Font :", "MgnY :", "Shd:", "[R Re-Scan]", "[U Undo Skip]", "Non-Music Section", "Stream Ads:", "View [u]:", "[Shield & WL"],
+                vec!["Subtitles:", "Language:", "Look & Style", "Text Size:", "Timing:", "Auto-Skip Shield:", "Paid Sponsors", "Intros & Fillers", "[Re-Scan Video]"],
             ),
             (
                 StudioPage::LiveTelemetry,
-                vec!["Pipeline :", "Render Spec :", "Session IPC :", "Live [v]:", "DVR Cmd :", "Events [F]:"],
+                vec!["Connection Health", "Buffer Cushion", "Playback Quality", "Live Connection Speed", "Live Stream Controls", "Recent Activity"],
             ),
         ];
 
@@ -619,14 +591,14 @@ mod tests {
                     );
                     if !is_live && *page == StudioPage::CaptionsSkip {
                         assert!(
-                            full.contains("01 Intro & Setup"),
-                            "Missing automatic Chapters fallback when 0 SB segments at {w}x{h}"
+                            full.contains("Clean video"),
+                            "Missing clean video message when 0 SB segments at {w}x{h}"
                         );
                     }
                     if !is_live && *page == StudioPage::LiveTelemetry {
                         assert!(
-                            full.contains("Standby"),
-                            "Missing pre-launch Standby target baseline on Page 6 at {w}x{h}"
+                            full.contains("Ready to Play"),
+                            "Missing pre-launch Ready to Play status on Page 6 at {w}x{h}"
                         );
                     }
                     if *page == StudioPage::AudioSync {
@@ -645,7 +617,7 @@ mod tests {
                         if *page == StudioPage::CaptionsSkip {
                             let start_idx = rows_text
                                 .iter()
-                                .position(|l| l.contains("Live Preview ("))
+                                .position(|l| l.contains("Live Preview"))
                                 .expect("Missing bounded Live Preview box on Page 5");
                             let end_rel = rows_text[start_idx + 1..]
                                 .iter()

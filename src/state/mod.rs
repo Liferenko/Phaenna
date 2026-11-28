@@ -265,10 +265,14 @@ pub struct VideoContextMenuState {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum MusicContextTarget {
     ShelfItem(usize, YtmShelfItem),
+    AlbumPopupTrack(usize, YtmTrack),
     UpNextTrack(usize, YtmTrack),
     KaraokeTrack(usize, KaraokePlaylistEntry),
+    SidebarPlaylist(usize, YtmShelfItem),
+    SidebarEmpty,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +280,8 @@ pub enum MusicContextTarget {
 pub enum MusicContextAction {
     PlayNow,
     PlayNext,
+    AddToQueue,
+    ShufflePlay,
     StartRadio,
     AddToKaraoke,
     SendAllToKaraoke,
@@ -284,10 +290,28 @@ pub enum MusicContextAction {
     OpenArtist,
     OpenItem,
     RemoveFromUpNext,
+    RemoveFromPlaylist,
     SingNow,
     KaraokeMoveUp,
     KaraokeMoveDown,
     RemoveFromKaraoke,
+    CreatePlaylist,
+    RenamePlaylist,
+    DeletePlaylist,
+    RefreshLibrary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaylistPromptKind {
+    Create,
+    Rename { playlist_id: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct PlaylistPromptState {
+    pub kind: PlaylistPromptKind,
+    pub input: String,
+    pub privacy_idx: usize, // 0 = Private, 1 = Unlisted, 2 = Public
 }
 
 #[derive(Debug, Clone)]
@@ -1438,6 +1462,7 @@ pub struct AppState {
     pub overlay_comment_params: Option<String>,
     pub overlay_comments_video_id: Option<String>,
     pub overlay_comments_uploader: Option<String>,
+    pub overlay_comments_sort_newest: bool,
 
     // Intelligence & Services
     pub analytics: UserAnalytics,
@@ -1457,6 +1482,7 @@ pub struct AppState {
     pub muted_channel_keys: HashSet<String>,
     pub context_menu: Option<VideoContextMenuState>,
     pub music_context_menu: Option<MusicContextMenuState>,
+    pub playlist_prompt: Option<PlaylistPromptState>,
     pub home_card_hitboxes: Vec<(Rect, usize)>,
     pub home_hovered_index: Option<usize>,
     pub channel_subscribe_hitbox: Option<Rect>,
@@ -1672,6 +1698,7 @@ impl AppState {
             overlay_comment_params: None,
             overlay_comments_video_id: None,
             overlay_comments_uploader: None,
+            overlay_comments_sort_newest: false,
 
             analytics: UserAnalytics::default(),
             analytics_loaded: false,
@@ -1690,6 +1717,7 @@ impl AppState {
             muted_channel_keys: HashSet::new(),
             context_menu: None,
             music_context_menu: None,
+            playlist_prompt: None,
             home_card_hitboxes: Vec::new(),
             home_hovered_index: None,
             channel_subscribe_hitbox: None,
@@ -3292,8 +3320,8 @@ impl StudioPage {
             Self::StreamNet => "Stream & Net",
             Self::MasteringGpu => "Mastering & GPU",
             Self::AudioSync => "Audio & EQ",
-            Self::CaptionsSkip => "AdBlock & Subs",
-            Self::LiveTelemetry => "Live & Telemetry",
+            Self::CaptionsSkip => "Ad-Block & Subs",
+            Self::LiveTelemetry => "Stream Health",
         }
     }
 
@@ -3303,8 +3331,8 @@ impl StudioPage {
             Self::StreamNet => "Stream",
             Self::MasteringGpu => "Master",
             Self::AudioSync => "AudioEQ",
-            Self::CaptionsSkip => "AdBlock",
-            Self::LiveTelemetry => "Live",
+            Self::CaptionsSkip => "Subs",
+            Self::LiveTelemetry => "Health",
         }
     }
 
@@ -3679,6 +3707,7 @@ pub enum PlayOptionsHit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum NowPlayingHit {
     TogglePause,
     SeekBack,

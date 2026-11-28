@@ -87,9 +87,11 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] YouTube Music & Karaoke Right-Click Menu: Right-click any song, album, Up Next track, or Karaoke song to Play Now, Play Next, Start Radio, Add to Karaoke, Like/Unlike, Open Album/Artist, or Remove from Queue/Karaoke.",
-    "[NEW] Live Hover Recognition Frames: Hovering your mouse over any Home video card or YouTube Music cover card now highlights it with a crisp transparent rounded frame before you even click.",
-    "[FIXED] Pixel-Exact Right-Click Targeting: Fixed the bug where right-clicking a thumbnail selected a different random card when scrolled or when another card was selected—hover, left-click, and right-click now all use exact rendered card hitboxes.",
+    "[FIXED] Right-Click Inside Music Playlist & Album Popups: Right-clicking any song inside an open playlist or album popup now opens the Music Actions menu right over the popup instead of closing back to the main screen.",
+    "[NEW] YouTube Music Sidebar Right-Click Menu: Right-click any playlist in PLAYLISTS & ALBUMS (or empty sidebar space) to Open, Play All, Shuffle Play, Add All to Queue, Send All to Karaoke, Create New Playlist, Rename, Delete, or Refresh Library.",
+    "[IMPROVED] Cleaner Playback Studio & Minimal Bottom Bar: Removed the redundant top video controls bar, Deck's duplicate mode switcher, and technical config badges from the docked bar.",
+    "[NEW] Redesigned Ad-Block & Subs and Stream Health: Consumer-friendly 1-click subtitle presets with live preview, plain-English sponsor skip toggles, and glanceable Stream Health cards.",
+    "[IMPROVED] Full Video Comments & Alt+R Live Refresh in mpv: Shift+C now loads multi-page full comment threads, and pressing Alt+R refreshes and pulls the newest comments live anytime.",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

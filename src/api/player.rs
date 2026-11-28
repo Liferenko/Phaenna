@@ -547,7 +547,8 @@ I script-binding phaenna-pin-hud
 g script-binding phaenna-cycle-governor
 C script-binding phaenna-toggle-chat
 Alt+c script-binding phaenna-cycle-chat-style
-Alt+r script-binding phaenna-toggle-chat-replay
+Alt+r script-binding phaenna-refresh-comments
+Alt+p script-binding phaenna-toggle-chat-replay
 Alt+l script-binding phaenna-toggle-chat-side
 Alt+s script-binding phaenna-toggle-chat-sort
 Alt+t script-binding phaenna-translate-chat-comment
@@ -2142,8 +2143,16 @@ local function toggle_chat_sort()
     chat_sort_newest = not chat_sort_newest
     chat_loading = true
     if not chat_visible then chat_visible = true end
-    mp.commandv("script-message", "phaenna-ipc-request-comments", chat_sort_newest and "newest" or "top")
+    mp.commandv("script-message", "phaenna-ipc-request-comments", chat_sort_newest and "newest" or "top", "refresh")
     set_chat_status("Fetching " .. (chat_sort_newest and "Newest" or "Top") .. " comments…", 2.5)
+end
+
+local function refresh_chat_comments()
+    chat_sort_newest = true
+    chat_loading = true
+    if not chat_visible then chat_visible = true end
+    mp.commandv("script-message", "phaenna-ipc-request-comments", "newest", "refresh")
+    set_chat_status("Refreshing latest comments…", 3.0)
 end
 
 local function chat_scroll_delta(d)
@@ -2307,7 +2316,9 @@ mp.register_script_message("phaenna-overlay-comments-data", function(payload_str
         chat_items = type(parsed.items) == "table" and parsed.items or {}
         chat_cursor = 1
         chat_scroll = 1
-        if chat_visible then render_chat_overlay() end
+        if chat_visible then
+            set_chat_status("Loaded " .. tostring(#chat_items) .. " comments (" .. chat_sort_label .. ")", 2.5)
+        end
     end
 end)
 
@@ -2383,7 +2394,8 @@ end)
 
 mp.add_forced_key_binding("C", "phaenna-toggle-chat", toggle_chat_overlay)
 mp.add_forced_key_binding("Alt+c", "phaenna-cycle-chat-style", cycle_chat_style)
-mp.add_forced_key_binding("Alt+r", "phaenna-toggle-chat-replay", toggle_chat_replay)
+mp.add_forced_key_binding("Alt+r", "phaenna-refresh-comments", refresh_chat_comments)
+mp.add_forced_key_binding("Alt+p", "phaenna-toggle-chat-replay", toggle_chat_replay)
 mp.add_forced_key_binding("Alt+l", "phaenna-toggle-chat-side", toggle_chat_side)
 mp.add_forced_key_binding("Alt+s", "phaenna-toggle-chat-sort", toggle_chat_sort)
 mp.add_forced_key_binding("Alt+t", "phaenna-translate-chat-comment", chat_translate_selected)

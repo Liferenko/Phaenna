@@ -2052,6 +2052,103 @@ pub async fn submit_ytm_like(
     Ok(())
 }
 
+/// Create a new YouTube Music playlist (`PRIVATE`, `UNLISTED`, or `PUBLIC`).
+pub async fn create_ytm_playlist(
+    client: &reqwest::Client,
+    session: &GoogleAccountSession,
+    title: &str,
+    privacy: &str,
+) -> Result<String> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Err(AppError::Parse("Playlist name cannot be empty".to_string()));
+    }
+    let privacy_status = match privacy.to_uppercase().as_str() {
+        "PUBLIC" => "PUBLIC",
+        "UNLISTED" => "UNLISTED",
+        _ => "PRIVATE",
+    };
+    let payload = serde_json::json!({
+        "context": ytm_context(),
+        "title": clean_title,
+        "privacyStatus": privacy_status,
+        "description": ""
+    });
+    let root = post_ytm_json(client, Some(session), "playlist/create", payload).await?;
+    let pid = root
+        .get("playlistId")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok(pid)
+}
+
+/// Delete a user-owned YouTube Music playlist by playlist ID (or `VL...` browse ID).
+pub async fn delete_ytm_playlist(
+    client: &reqwest::Client,
+    session: &GoogleAccountSession,
+    playlist_id: &str,
+) -> Result<()> {
+    let clean_id = playlist_id.trim().trim_start_matches("VL");
+    if clean_id.is_empty() {
+        return Err(AppError::Parse("Missing playlist ID".to_string()));
+    }
+    let payload = serde_json::json!({
+        "context": ytm_context(),
+        "playlistId": clean_id
+    });
+    let _ = post_ytm_json(client, Some(session), "playlist/delete", payload).await?;
+    Ok(())
+}
+
+/// Rename a user-owned YouTube Music playlist.
+pub async fn rename_ytm_playlist(
+    client: &reqwest::Client,
+    session: &GoogleAccountSession,
+    playlist_id: &str,
+    new_title: &str,
+) -> Result<()> {
+    let clean_id = playlist_id.trim().trim_start_matches("VL");
+    let clean_title = new_title.trim();
+    if clean_id.is_empty() || clean_title.is_empty() {
+        return Err(AppError::Parse("Invalid playlist rename arguments".to_string()));
+    }
+    let payload = serde_json::json!({
+        "context": ytm_context(),
+        "playlistId": clean_id,
+        "actions": [{
+            "action": "ACTION_SET_PLAYLIST_NAME",
+            "playlistName": clean_title
+        }]
+    });
+    let _ = post_ytm_json(client, Some(session), "browse/edit_playlist", payload).await?;
+    Ok(())
+}
+
+/// Remove a track from a user-owned YouTube Music playlist by video ID.
+pub async fn remove_from_ytm_playlist(
+    client: &reqwest::Client,
+    session: &GoogleAccountSession,
+    playlist_id: &str,
+    video_id: &str,
+) -> Result<()> {
+    let clean_id = playlist_id.trim().trim_start_matches("VL");
+    let clean_vid = video_id.trim().trim_start_matches("RD");
+    if clean_id.is_empty() || clean_vid.is_empty() {
+        return Err(AppError::Parse("Invalid playlist remove arguments".to_string()));
+    }
+    let payload = serde_json::json!({
+        "context": ytm_context(),
+        "playlistId": clean_id,
+        "actions": [{
+            "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
+            "removedVideoId": clean_vid
+        }]
+    });
+    let _ = post_ytm_json(client, Some(session), "browse/edit_playlist", payload).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

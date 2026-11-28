@@ -540,6 +540,35 @@ pub fn render_music_context_menu(frame: &mut Frame, state: &mut AppState) {
                 ],
             }
         }
+        MusicContextTarget::AlbumPopupTrack(_, tr) => {
+            let is_liked = state.music.liked_ids.contains(&tr.video_id);
+            let is_user_playlist = state
+                .music
+                .album_popup
+                .browse_id
+                .starts_with("VLPL");
+            let mut v = vec![
+                (Some(MusicContextAction::PlayNow), "Play Now".to_string(), spotify_green),
+                (Some(MusicContextAction::PlayNext), "Play Next (Up Next)".to_string(), theme.text),
+                (Some(MusicContextAction::AddToQueue), "Add to Queue".to_string(), theme.text),
+                (Some(MusicContextAction::StartRadio), "Start Radio Mix".to_string(), theme.text),
+                (Some(MusicContextAction::AddToKaraoke), "Add to Karaoke".to_string(), theme.primary),
+                (
+                    Some(MusicContextAction::ToggleLike),
+                    if is_liked { "Remove from Liked".to_string() } else { "Add to Liked Songs".to_string() },
+                    if is_liked { spotify_green } else { theme.text },
+                ),
+            ];
+            if is_user_playlist {
+                v.push((None, "──────────────────────────".to_string(), theme.divider));
+                v.push((
+                    Some(MusicContextAction::RemoveFromPlaylist),
+                    "Remove from Playlist".to_string(),
+                    Color::Rgb(248, 113, 113),
+                ));
+            }
+            v
+        }
         MusicContextTarget::UpNextTrack(_, tr) => {
             let is_liked = state.music.liked_ids.contains(&tr.video_id);
             vec![
@@ -560,6 +589,35 @@ pub fn render_music_context_menu(frame: &mut Frame, state: &mut AppState) {
             (Some(MusicContextAction::KaraokeMoveDown), "Move Down in Queue".to_string(), theme.text),
             (None, "──────────────────────────".to_string(), theme.divider),
             (Some(MusicContextAction::RemoveFromKaraoke), "Remove from Karaoke".to_string(), Color::Rgb(248, 113, 113)),
+        ],
+        MusicContextTarget::SidebarPlaylist(_, it) => {
+            let is_user_pl = it
+                .browse_id
+                .as_deref()
+                .is_some_and(|b| b.starts_with("VLPL"))
+                || it
+                    .playlist_id
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("PL"));
+            let mut v = vec![
+                (Some(MusicContextAction::OpenItem), "Open".to_string(), spotify_green),
+                (Some(MusicContextAction::PlayNow), "Play All".to_string(), theme.text),
+                (Some(MusicContextAction::ShufflePlay), "Shuffle Play".to_string(), theme.text),
+                (Some(MusicContextAction::AddToQueue), "Add All to Queue".to_string(), theme.text),
+                (Some(MusicContextAction::SendAllToKaraoke), "Send All to Karaoke".to_string(), theme.primary),
+                (None, "──────────────────────────".to_string(), theme.divider),
+                (Some(MusicContextAction::CreatePlaylist), "Create New Playlist...".to_string(), theme.secondary),
+            ];
+            if is_user_pl {
+                v.push((Some(MusicContextAction::RenamePlaylist), "Rename Playlist...".to_string(), theme.text));
+                v.push((Some(MusicContextAction::DeletePlaylist), "Delete Playlist".to_string(), Color::Rgb(248, 113, 113)));
+            }
+            v.push((Some(MusicContextAction::RefreshLibrary), "Refresh Library".to_string(), theme.text_dim));
+            v
+        }
+        MusicContextTarget::SidebarEmpty => vec![
+            (Some(MusicContextAction::CreatePlaylist), "Create New Playlist...".to_string(), spotify_green),
+            (Some(MusicContextAction::RefreshLibrary), "Refresh Library".to_string(), theme.text),
         ],
     };
 
@@ -630,6 +688,84 @@ pub fn render_music_context_menu(frame: &mut Frame, state: &mut AppState) {
         m.rect = rect;
         m.hitboxes = hitboxes;
     }
+}
+
+/// Renders the clean transparent inline prompt for creating or renaming a YouTube Music playlist.
+pub fn render_playlist_prompt_modal(frame: &mut Frame, state: &AppState) {
+    let Some(ref prompt) = state.playlist_prompt else {
+        return;
+    };
+    let theme = state.base_theme();
+    let area = frame.area();
+    let w = 52u16.min(area.width.saturating_sub(4).max(28));
+    let is_create = matches!(prompt.kind, crate::state::PlaylistPromptKind::Create);
+    let h = if is_create { 8u16 } else { 6u16 };
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(w) / 2,
+        area.y + area.height.saturating_sub(h) / 2,
+        w,
+        h,
+    );
+    frame.render_widget(Clear, rect);
+
+    let title = if is_create {
+        " CREATE NEW PLAYLIST "
+    } else {
+        " RENAME PLAYLIST "
+    };
+    let spotify_green = Color::Rgb(30, 215, 96);
+    let blk = Block::default()
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(spotify_green)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(spotify_green));
+    let inner = blk.inner(rect);
+    frame.render_widget(blk, rect);
+
+    let mut lines = vec![
+        Line::from(Span::styled(
+            " Playlist Name:",
+            Style::default().fg(theme.text_dim),
+        )),
+        Line::from(vec![
+            Span::styled(" > ", Style::default().fg(spotify_green).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{}▏", prompt.input),
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+    ];
+    if is_create {
+        let privs = ["Private", "Unlisted", "Public"];
+        let mut pspans = vec![Span::styled(" Visibility [Tab]: ", Style::default().fg(theme.text_dim))];
+        for (i, lbl) in privs.iter().enumerate() {
+            if i == prompt.privacy_idx {
+                pspans.push(Span::styled(
+                    format!("[{lbl}] "),
+                    Style::default().fg(spotify_green).add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                pspans.push(Span::styled(
+                    format!(" {lbl}  "),
+                    Style::default().fg(theme.text_dim),
+                ));
+            }
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(pspans));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled(" [Enter] Save", Style::default().fg(spotify_green).add_modifier(Modifier::BOLD)),
+        Span::styled("   ·   ", Style::default().fg(theme.divider)),
+        Span::styled("[Esc] Cancel", Style::default().fg(theme.text_dim)),
+    ]));
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 pub fn render_toast(frame: &mut Frame, msg: &str, state: &AppState) {

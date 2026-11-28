@@ -1393,12 +1393,16 @@ pub fn spawn_mpv_ipc_monitor(config: IpcMonitorConfig) {
                                 let sort_newest = args
                                     .first()
                                     .is_some_and(|s| s.eq_ignore_ascii_case("newest"));
+                                let force_refresh = args
+                                    .get(1)
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("refresh") || s == "1");
                                 let _ = config
                                     .tx
                                     .send(AppMessage::OverlayCommentsRequested {
                                         session_id: config.session_id,
                                         video_id: config.video_id.clone(),
                                         sort_newest,
+                                        force_refresh,
                                     })
                                     .await;
                                 continue;

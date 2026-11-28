@@ -87,25 +87,55 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] Two-Click Preview & Music Inspector: Click any song, album, or artist once to preview its cover art, details, and tracklist without interrupting your music, then double-click (or press Enter) to play or open. How to use: Click an item in the Music tab (7) or inside a popup to inspect it on the right drawer; press 'd' anytime to show or hide the drawer.",
-    "[NEW] Watch Music Videos in Full Video Mode: Music Videos on Artist profiles and Search results now open in a dedicated mpv video window with synced audio. How to use: Switch to the Videos tab on an Artist page (or select any video) and double-click or press [Watch] in the inspector.",
-    "[NEW] 18 Calibrated Equalizer Profiles & Clean Preset Menu: Choose curated profiles like Harman Target, Warm Tube, Classical, Jazz, Rock, Hip-Hop, Lo-Fi, and Equal Loudness from a tidy dropdown menu without clutter. How to use: Press 'e' in the Music tab (or click [EQ:] at the bottom), press 'p' to switch presets, and 'w' to save your custom curve.",
-    "[IMPROVED] Full-Width Header, Clearer Layout & Front-Focused Videos: Placed your YouTube login handle above the top tabs so names never get cut off, enlarged Artist & Preview thumbnails, balanced the bottom player bar, and ensured videos launch in front of fullscreen terminals. How to use: Click your account badge at the very top (or press 'L') to switch accounts.",
-    "[NEW] Plain-English Update & What's New Popup: Updates now summarize everything new, improved, and fixed in plain language with quick navigation tips, both after updating and anytime from Settings. How to use: Open Settings ('s' or ',') and choose 'What's New & Release Notes' whenever you want a refresher.",
-    "[FIXED] Instant Playback & Reply Threads: Fixed songs pausing at 0:00 until pressing Space, removed duplicate Top Songs lists on Artist pages, and enabled double-clicking any main comment or reply to respond directly. How to use: Double-click any comment in a video detail view to reply immediately.",
+    "[NEW] Karaoke Stage with HD Big Lyrics (1x / 2x / 3x): Sing along with huge half-block lyrics that fill the screen, smooth green word-sweep pacing, and 4 simple bracketed controls (Vocals, Size, Sweep, Sync).",
+    "[NEW] Phaenna Pulse Dashboard: Rebuilt analytics from scratch with plain-English watch stats, time reclaimed by SponsorBlock & speed, Top Creators, Pick Back Up unfinished videos, and 7-day / 24-hour charts.",
+    "[NEW] Transparent Ink & Frame Design: Removed solid colored boxes behind tabs, badges, controls, and cards so your terminal wallpaper shines cleanly behind crisp colored text and rounded frames.",
+    "[NEW] Scrollable Shortcut Guide (?): Redesigned the Help popup with plain-English descriptions, clickable category tabs (including Music & Karaoke), and smooth keyboard/mouse-wheel scrolling.",
+    "[FIXED] Clean Instant Exit & 11-Card Loading Deck: Fixed Phaenna lingering or throttling CPU cores on exit, terminated orphaned mpv processes cleanly, and fixed the 11 loading cards to cycle without repeats across restarts.",
 ];
 
+/// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).
+pub fn short_version_from(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let mut parts = trimmed.split('.');
+    match (parts.next(), parts.next()) {
+        (Some(maj), Some(min)) if !maj.is_empty() && !min.is_empty() => format!("{maj}.{min}"),
+        _ => trimmed.to_string(),
+    }
+}
+
+/// Clean 2-number version string for the currently running binary (e.g. `"1.1"`).
+pub fn short_version() -> String {
+    short_version_from(env!("CARGO_PKG_VERSION"))
+}
+
 /// Return plain-English release highlights for the currently running Phaenna build.
+/// Automatically derives fresh notes from the latest baked git commits so every push/build
+/// displays up-to-date changes instead of repeating stale hardcoded text.
 pub fn default_current_release_notes() -> Vec<String> {
+    let baked = option_env!("PHAENNA_RECENT_COMMITS").unwrap_or("");
+    if !baked.trim().is_empty() {
+        let raw_lines = baked
+            .split("||")
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("- {l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed = simplify_release_notes(&raw_lines);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
     BUILTIN_CURRENT_RELEASE_NOTES
         .iter()
         .map(|s| (*s).to_string())
         .collect()
 }
 
-/// Return a readable display label for the currently running binary version.
+/// Return a readable display label for the currently running binary version (e.g. `v1.1 (abc1234)`).
 pub fn current_display_version_label() -> String {
-    let ver = env!("CARGO_PKG_VERSION");
+    let ver = short_version();
     let sha = current_build_sha();
     if sha != "unknown" && !sha.is_empty() {
         format!("v{} ({})", ver, short_sha(sha))
@@ -432,14 +462,11 @@ pub fn check_or_take_post_update_welcome_at(
     running_version: &str,
     running_sha: &str,
 ) -> Option<(String, Vec<String>)> {
+    let short_ver = short_version_from(running_version);
     let running_label = if running_sha != "unknown" && !running_sha.is_empty() {
-        format!(
-            "v{} ({})",
-            running_version.trim_start_matches(['v', 'V']),
-            short_sha(running_sha)
-        )
+        format!("v{} ({})", short_ver, short_sha(running_sha))
     } else {
-        format!("v{}", running_version.trim_start_matches(['v', 'V']))
+        format!("v{}", short_ver)
     };
 
     let Ok(raw) = std::fs::read_to_string(path) else {

@@ -610,7 +610,10 @@ fn render_top_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
             ));
         } else {
             right_parts.push((
-                format!(" [v{} · What's New] ", env!("CARGO_PKG_VERSION")),
+                format!(
+                    " [v{} · What's New] ",
+                    crate::services::updater::short_version()
+                ),
                 Style::default()
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),

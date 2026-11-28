@@ -16,8 +16,19 @@ fn main() {
         .map(|ts| ts.to_string())
         .unwrap_or_else(|| "0".to_string());
 
+    let recent_commits = git_output(&["log", "-n", "6", "--pretty=format:%s"])
+        .map(|s| {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join("||")
+        })
+        .unwrap_or_default();
+
     println!("cargo:rustc-env=PHAENNA_GIT_SHA={}", git_sha.trim());
     println!("cargo:rustc-env=PHAENNA_COMMIT_TS={}", commit_ts);
+    println!("cargo:rustc-env=PHAENNA_RECENT_COMMITS={}", recent_commits);
 }
 
 /// Watch `.git/HEAD`, active branch ref, and `packed-refs` so commits rebake metadata.

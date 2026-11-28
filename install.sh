@@ -11,18 +11,31 @@ RELEASE_BASE="https://github.com/${REPO_SLUG}/releases/latest/download"
 SRC_DIR="${PHAENNA_SRC_DIR:-$HOME/.local/share/phaenna-src}"
 BIN_DIR="${PHAENNA_BIN_DIR:-$HOME/.local/bin}"
 FROM_SOURCE=0
+TERMINAL_CHOICE="auto" # auto | ghostty | kitty | none
 
-for arg in "$@"; do
-  case "$arg" in
+while [ $# -gt 0 ]; do
+  case "$1" in
     --from-source) FROM_SOURCE=1 ;;
+    --no-terminal|--update) TERMINAL_CHOICE="none" ;;
+    --terminal)
+      shift
+      TERMINAL_CHOICE="${1:-auto}"
+      ;;
+    --terminal=*)
+      TERMINAL_CHOICE="${1#*=}"
+      ;;
     -h|--help)
       cat <<'EOF'
-Usage: install.sh [--from-source]
-  --from-source   Compile Phaenna from source via Cargo instead of downloading the prebuilt release binary.
+Usage: install.sh [--terminal ghostty|kitty] [--no-terminal] [--from-source]
+  --terminal ghostty   Install Ghostty terminal alongside Phaenna and media tools.
+  --terminal kitty     Install Kitty terminal alongside Phaenna and media tools.
+  --no-terminal        Update/install Phaenna + mpv/yt-dlp/deno/ffmpeg only (skip terminal).
+  --from-source        Compile Phaenna from source via Cargo instead of downloading prebuilt binary.
 EOF
       exit 0
       ;;
   esac
+  shift
 done
 
 log() { printf "\n[phaenna-setup] %s\n" "$*"; }
@@ -95,7 +108,13 @@ install_macos() {
   log "Installing media stack (mpv, yt-dlp, deno, ffmpeg, git)..."
   brew install mpv yt-dlp deno ffmpeg git
 
-  if ! has_gpu_terminal; then
+  if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
+    log "Installing Ghostty GPU terminal..."
+    brew install --cask ghostty || warn "Optional cask 'ghostty' skipped."
+  elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
+    log "Installing Kitty GPU terminal..."
+    brew install --cask kitty || warn "Optional cask 'kitty' skipped."
+  elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
     log "Installing Kitty GPU terminal..."
     brew install --cask kitty || warn "Optional cask 'kitty' skipped."
   fi
@@ -108,7 +127,13 @@ install_macos() {
 install_arch() {
   log "Detected Arch-based Linux (pacman)..."
   local pkgs=(mpv yt-dlp deno ffmpeg git curl unzip)
-  has_gpu_terminal || pkgs+=(kitty)
+  if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
+    pkgs+=(ghostty)
+  elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
+    pkgs+=(kitty)
+  elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
+    pkgs+=(kitty)
+  fi
   has_chromium_browser || pkgs+=(chromium)
   sudo pacman -S --needed --noconfirm "${pkgs[@]}"
 }
@@ -116,9 +141,19 @@ install_arch() {
 install_debian_ubuntu() {
   log "Detected Debian/Ubuntu-based Linux (apt)..."
   local pkgs=(mpv ffmpeg git curl ca-certificates unzip)
-  has_gpu_terminal || pkgs+=(kitty)
+  if [ "$TERMINAL_CHOICE" = "kitty" ]; then
+    pkgs+=(kitty)
+  elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
+    pkgs+=(kitty)
+  fi
   sudo apt-get update
   sudo apt-get install -y "${pkgs[@]}"
+
+  if [ "$TERMINAL_CHOICE" = "ghostty" ] && ! command -v ghostty >/dev/null 2>&1; then
+    log "Installing Ghostty..."
+    sudo apt-get install -y ghostty 2>/dev/null || \
+      warn "Ghostty is not in your default apt repo — install it from https://ghostty.org/docs/install/binary (or run with --terminal kitty)."
+  fi
 
   if ! has_chromium_browser; then
     log "No Chromium-based browser detected — installing Chromium for Google Sign-In popup..."
@@ -140,7 +175,13 @@ install_fedora() {
       "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fver}.noarch.rpm" || true
   fi
   local pkgs=(mpv yt-dlp ffmpeg git curl unzip)
-  has_gpu_terminal || pkgs+=(kitty)
+  if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
+    pkgs+=(ghostty)
+  elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
+    pkgs+=(kitty)
+  elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
+    pkgs+=(kitty)
+  fi
   has_chromium_browser || pkgs+=(chromium)
   sudo dnf install -y "${pkgs[@]}" || sudo dnf install -y mpv yt-dlp ffmpeg git curl unzip
   ensure_deno_fallback
@@ -149,7 +190,13 @@ install_fedora() {
 install_opensuse() {
   log "Detected openSUSE Linux (zypper)..."
   local pkgs=(mpv yt-dlp ffmpeg git curl unzip)
-  has_gpu_terminal || pkgs+=(kitty)
+  if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
+    pkgs+=(ghostty)
+  elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
+    pkgs+=(kitty)
+  elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
+    pkgs+=(kitty)
+  fi
   has_chromium_browser || pkgs+=(chromium)
   sudo zypper --non-interactive install "${pkgs[@]}" || sudo zypper --non-interactive install mpv yt-dlp ffmpeg git curl unzip
   ensure_deno_fallback
@@ -158,7 +205,13 @@ install_opensuse() {
 install_nix() {
   log "Detected Nix environment (nix profile)..."
   local pkgs=(nixpkgs#mpv nixpkgs#yt-dlp nixpkgs#deno nixpkgs#ffmpeg nixpkgs#git)
-  has_gpu_terminal || pkgs+=(nixpkgs#kitty)
+  if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
+    pkgs+=(nixpkgs#ghostty)
+  elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
+    pkgs+=(nixpkgs#kitty)
+  elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
+    pkgs+=(nixpkgs#kitty)
+  fi
   has_chromium_browser || pkgs+=(nixpkgs#chromium)
   nix profile install "${pkgs[@]}"
 }
@@ -166,7 +219,13 @@ install_nix() {
 install_alpine() {
   log "Detected Alpine Linux (apk)..."
   local pkgs=(mpv yt-dlp ffmpeg git curl unzip)
-  has_gpu_terminal || pkgs+=(kitty)
+  if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
+    pkgs+=(ghostty)
+  elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
+    pkgs+=(kitty)
+  elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
+    pkgs+=(kitty)
+  fi
   has_chromium_browser || pkgs+=(chromium)
   sudo apk add --no-cache "${pkgs[@]}"
   ensure_deno_fallback

@@ -342,9 +342,7 @@ fn render_karaoke_stage(
     let is_full = state.music.karaoke.fullscreen;
     let show_hero = !is_full && corr.height >= 16;
     let footer_h: u16 = if is_full {
-        if corr.height >= 14 { 3 } else { 2 }
-    } else if corr.height >= 12 {
-        2
+        if corr.height >= 12 { 2 } else { 1 }
     } else {
         1
     };
@@ -1175,7 +1173,7 @@ fn render_karaoke_stage_footer(
     let mut row_idx = 0u16;
 
     // In Fullscreen mode, top footer row = transparent transport + clickable seek bar
-    if is_full && area.height >= 3 {
+    if is_full && area.height >= 2 {
         let tr_row = Rect::new(area.x, area.y, area.width, 1);
         let cur_playing = state.music.current_track().is_some();
         let play_lbl = if cur_playing && !state.live_playback.paused && state.has_live_ipc() {
@@ -1369,30 +1367,6 @@ fn render_karaoke_stage_footer(
     );
 
     frame.render_widget(Paragraph::new(Line::from(spans)), r0);
-    row_idx += 1;
-
-    // Clean, always-visible Karaoke Keybind Reminder Bar at the bottom
-    if row_idx < area.height {
-        let r_hint = Rect::new(area.x, area.y + row_idx, area.width, 1);
-        let hint = fit_joined_parts(
-            &[
-                "[Space] Play",
-                "[z] Size",
-                "[w/W] Sweep",
-                "[[ / ]] Sync",
-                "[v] Vocals",
-                if is_full { "[F/Esc] Exit Full" } else { "[F] Fullscreen" },
-                "[Tab] Queue",
-                "[←/→] Controls",
-            ],
-            " · ",
-            r_hint.width as usize,
-        );
-        frame.render_widget(
-            Paragraph::new(hint).style(Style::default().fg(theme.text_dim)),
-            r_hint,
-        );
-    }
 }
 
 #[allow(dead_code)]
@@ -2242,8 +2216,8 @@ mod tests {
         assert!(text.contains("KARAOKE"));
         assert!(text.contains("1.3x"));
         assert!(text.contains("[Size: 2x]"));
-        assert!(text.contains("[F/Esc] Exit Full"));
-        assert!(text.contains("[w/W] Sweep"));
+        assert!(text.contains("Exit Full (F)"));
+        assert!(!text.contains("[Space] Play · [z] Size"));
         // Active line rendered in HD half-block Big Lyrics + sweep progress beam
         assert!(text.contains('█') || text.contains('▀') || text.contains('▄'));
         assert!(text.contains("●"));

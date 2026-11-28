@@ -2,7 +2,10 @@
 # Installs: mpv, yt-dlp, deno (YouTube JS solver), ffmpeg, GPU terminal (WezTerm / Windows Terminal if missing),
 #           and Phaenna (prebuilt GitHub Release binary with SHA256 verification, or -FromSource).
 param(
-    [switch]$FromSource
+    [switch]$FromSource,
+    [ValidateSet("auto", "wezterm", "rio", "wt", "none")]
+    [string]$Terminal = "auto",
+    [switch]$NoTerminal
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,11 +44,23 @@ $Packages = @(
     "Gyan.FFmpeg"
 )
 
-if (-not (Get-Command wezterm -ErrorAction SilentlyContinue)) {
-    $Packages += "wez.wezterm"
+if ($NoTerminal) {
+    $Terminal = "none"
 }
-if (-not (Get-Command wt -ErrorAction SilentlyContinue)) {
-    $Packages += "Microsoft.WindowsTerminal"
+
+switch ($Terminal) {
+    "wezterm" { $Packages += "wez.wezterm" }
+    "rio"     { $Packages += "raphamorim.rio" }
+    "wt"      { $Packages += "Microsoft.WindowsTerminal" }
+    "auto"    {
+        if (-not (Get-Command wezterm -ErrorAction SilentlyContinue)) {
+            $Packages += "wez.wezterm"
+        }
+        if (-not (Get-Command wt -ErrorAction SilentlyContinue)) {
+            $Packages += "Microsoft.WindowsTerminal"
+        }
+    }
+    "none"    { }
 }
 
 Write-Step "Installing mpv, yt-dlp, deno, ffmpeg, and terminal tools via winget..."

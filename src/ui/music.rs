@@ -230,7 +230,7 @@ pub fn render_music_workspace(
         return;
     }
 
-    let bar_h: u16 = if area.height >= 26 { 6 } else { 5 };
+    let bar_h: u16 = 5;
     let root_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(8), Constraint::Length(bar_h)])
@@ -1895,9 +1895,9 @@ fn render_bottom_player_bar(
         .split(center);
 
     let play_lbl = if cur.is_some() && !state.live_playback.paused && state.has_live_ipc() {
-        " || "
+        "[ || ]"
     } else {
-        " ▶ "
+        "[ ▶ ]"
     };
     let btns: Vec<(&str, MusicHit, Color, Color)> = vec![
         (
@@ -1907,7 +1907,7 @@ fn render_bottom_player_bar(
             bar_bg,
         ),
         (" |< ", MusicHit::PrevTrack, Color::White, bar_bg),
-        (play_lbl, MusicHit::TogglePlayPause, Color::Black, Color::White),
+        (play_lbl, MusicHit::TogglePlayPause, spotify_green, bar_bg),
         (" >| ", MusicHit::NextTrack, Color::White, bar_bg),
         (
             match state.music.repeat {
@@ -2017,21 +2017,7 @@ fn render_bottom_player_bar(
             c_rows[2],
         );
     }
-    if c_rows[3].height >= 1 {
-        let hint = fit_joined_parts(
-            &["[Space] Play", "[/] Seek", "</> Track"],
-            " · ",
-            center.width as usize,
-        );
-        frame.render_widget(
-            Paragraph::new(hint)
-                .alignment(Alignment::Center)
-                .style(Style::default().fg(theme.text_dim).bg(bar_bg)),
-            c_rows[3],
-        );
-    }
-
-    // 3. Right section: Balanced 4-row Deck (Controls, Volume Bar, Audio Telemetry, Hotkeys)
+    // 3. Right section: Balanced 3-row Deck (Controls, Volume/EQ Telemetry, Output Meter)
     let right_area = cols[4];
     let vol_pct = state.live_playback.volume.clamp(0, 100);
     let vol_lbl = if state.live_playback.muted {
@@ -2149,19 +2135,6 @@ fn render_bottom_player_bar(
                 .alignment(Alignment::Right)
                 .style(Style::default().fg(spotify_green).bg(bar_bg)),
             Rect::new(right_area.x, right_area.y + 2, right_area.width.saturating_sub(1), 1),
-        );
-    }
-    if right_area.height >= 4 {
-        let hint = fit_joined_parts(
-            &["[e] EQ", "[s] Settings", "[d] Drawer"],
-            " · ",
-            right_area.width.saturating_sub(1) as usize,
-        );
-        frame.render_widget(
-            Paragraph::new(hint)
-                .alignment(Alignment::Right)
-                .style(Style::default().fg(theme.text_dim).bg(bar_bg)),
-            Rect::new(right_area.x, right_area.y + 3, right_area.width.saturating_sub(1), 1),
         );
     }
 }

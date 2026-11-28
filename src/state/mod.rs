@@ -182,8 +182,69 @@ pub enum AnalysisHit {
     SelectResume(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HelpCategory {
+    #[default]
+    All,
+    Browsing,
+    Playback,
+    Music,
+    Karaoke,
+    Detail,
+    Tools,
+}
+
+impl HelpCategory {
+    pub const ALL: [Self; 7] = [
+        Self::All,
+        Self::Browsing,
+        Self::Playback,
+        Self::Music,
+        Self::Karaoke,
+        Self::Detail,
+        Self::Tools,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Browsing => "Browsing",
+            Self::Playback => "Video & Player",
+            Self::Music => "Music",
+            Self::Karaoke => "Karaoke",
+            Self::Detail => "Comments",
+            Self::Tools => "Search & Tools",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Browsing,
+            Self::Browsing => Self::Playback,
+            Self::Playback => Self::Music,
+            Self::Music => Self::Karaoke,
+            Self::Karaoke => Self::Detail,
+            Self::Detail => Self::Tools,
+            Self::Tools => Self::All,
+        }
+    }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Tools,
+            Self::Browsing => Self::All,
+            Self::Playback => Self::Browsing,
+            Self::Music => Self::Playback,
+            Self::Karaoke => Self::Music,
+            Self::Detail => Self::Karaoke,
+            Self::Tools => Self::Detail,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpHit {
+    SelectCategory(HelpCategory),
     OpenSettings,
     OpenSearch,
     OpenStudio,
@@ -1328,6 +1389,9 @@ pub struct AppState {
     pub analysis_cursor: usize,
     pub analysis_hitboxes: Vec<(Rect, AnalysisHit)>,
     pub help_hitboxes: Vec<(Rect, HelpHit)>,
+    pub help_category: HelpCategory,
+    pub help_scroll: usize,
+    pub help_max_scroll: usize,
     pub calendar_bounds: WeekBounds,
     pub calendar_day_cursor: usize,
     pub calendar_item_cursor: usize,
@@ -1548,6 +1612,9 @@ impl AppState {
             analysis_cursor: 0,
             analysis_hitboxes: Vec::new(),
             help_hitboxes: Vec::new(),
+            help_category: HelpCategory::All,
+            help_scroll: 0,
+            help_max_scroll: 0,
             calendar_bounds: compute_week_bounds(now_unix, 0, 0),
             calendar_day_cursor: 0,
             calendar_item_cursor: 0,
@@ -3646,10 +3713,9 @@ fn clamped_centered_rect(
     Rect::new(x, y, target_w, target_h)
 }
 
-/// Content-fitted centered bounding box for the Command Matrix (`?`) modal so large terminals
-/// never stretch cards into dead vertical or horizontal void (exact 116x28 content budget).
+/// Generous, content-fitted centered bounding box for the scrollable Shortcut Guide (`?`) modal.
 pub fn help_modal_rect(frame_area: Rect) -> Rect {
-    clamped_centered_rect(frame_area, 4, 2, 76, 116, 20, 28)
+    clamped_centered_rect(frame_area, 4, 2, 76, 126, 20, 36)
 }
 
 /// Content-fitted enlarged bounding box for the 6-Page Playback Studio (`p`) modal (up to 156x40).

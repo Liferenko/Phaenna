@@ -280,7 +280,7 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
             } else {
                 format!(
                     "[ v{} · {} ]",
-                    env!("CARGO_PKG_VERSION"),
+                    crate::services::updater::short_version(),
                     crate::services::updater::short_sha(env!("PHAENNA_GIT_SHA"))
                 )
             },

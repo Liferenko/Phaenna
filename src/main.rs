@@ -193,7 +193,11 @@ async fn main() -> anyhow::Result<()> {
         match cmd {
             Commands::Doctor => {
                 let d = detect_dependencies();
-                println!("Phaenna v{} ({})", env!("CARGO_PKG_VERSION"), env!("PHAENNA_GIT_SHA"));
+                println!(
+                    "Phaenna v{} ({})",
+                    crate::services::updater::short_version(),
+                    env!("PHAENNA_GIT_SHA")
+                );
                 println!("  mpv      : {}", if d.has_mpv { "READY" } else { "MISSING (install mpv)" });
                 println!("  yt-dlp   : {}", if d.has_ytdlp { "READY" } else { "MISSING (install yt-dlp)" });
                 println!(
@@ -6613,6 +6617,10 @@ fn open_selected_analysis_row(
 
 async fn apply_help_hit(hit: HelpHit, state: &mut AppState, pool: &SqlitePool) {
     match hit {
+        HelpHit::SelectCategory(cat) => {
+            state.help_category = cat;
+            state.help_scroll = 0;
+        }
         HelpHit::Close => state.overlay = ActiveOverlay::None,
         HelpHit::OpenSettings => {
             state.settings_query.clear();
@@ -9216,6 +9224,14 @@ async fn handle_mouse_event(
                 }
                 return true;
             }
+            if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                state.help_scroll = state.help_scroll.saturating_sub(3);
+                return true;
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollDown) {
+                state.help_scroll = (state.help_scroll + 3).min(state.help_max_scroll);
+                return true;
+            }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right)) {
                 state.overlay = ActiveOverlay::None;
                 return true;
@@ -9412,6 +9428,14 @@ async fn handle_mouse_event(
                         return true;
                     }
                 }
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                state.help_scroll = state.help_scroll.saturating_sub(3);
+                return true;
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollDown) {
+                state.help_scroll = (state.help_scroll + 3).min(state.help_max_scroll);
+                return true;
             }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right)) {
                 state.overlay = ActiveOverlay::None;
@@ -9694,6 +9718,14 @@ async fn handle_mouse_event(
                         return true;
                     }
                 }
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                state.help_scroll = state.help_scroll.saturating_sub(3);
+                return true;
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollDown) {
+                state.help_scroll = (state.help_scroll + 3).min(state.help_max_scroll);
+                return true;
             }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right)) {
                 state.overlay = ActiveOverlay::None;
@@ -10867,6 +10899,39 @@ async fn handle_overlay_key(
         ActiveOverlay::Help => match code {
             KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
                 apply_help_hit(HelpHit::Close, state, pool).await;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.help_scroll = state.help_scroll.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.help_scroll = (state.help_scroll + 1).min(state.help_max_scroll);
+            }
+            KeyCode::PageUp => {
+                state.help_scroll = state.help_scroll.saturating_sub(10);
+            }
+            KeyCode::PageDown => {
+                state.help_scroll = (state.help_scroll + 10).min(state.help_max_scroll);
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                state.help_scroll = 0;
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                state.help_scroll = state.help_max_scroll;
+            }
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                state.help_category = state.help_category.next();
+                state.help_scroll = 0;
+            }
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => {
+                state.help_category = state.help_category.prev();
+                state.help_scroll = 0;
+            }
+            KeyCode::Char(d @ '1'..='7') => {
+                let idx = (d as usize) - ('1' as usize);
+                if let Some(&cat) = crate::state::HelpCategory::ALL.get(idx) {
+                    state.help_category = cat;
+                    state.help_scroll = 0;
+                }
             }
             KeyCode::Char('s') | KeyCode::Char(',') => {
                 apply_help_hit(HelpHit::OpenSettings, state, pool).await;

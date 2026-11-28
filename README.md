@@ -5,7 +5,7 @@
           | | * | |           |  __/|  _  |/ ___ \| |___| |\  | |\  |/ ___ \
      ---  '-\---/-'  ---      |_|   |_| |_/_/   \_\_____|_| \_|_| \_/_/   \_\
        /   /  |  \   \
-          '   |   '         Terminal YouTube Studio  |  4K GLSL Mastering  |  v1.0.0
+          '   |   '         Terminal YouTube Studio  |  4K GLSL Mastering  |  v1.1
 ```
 
 > *Phaenna (FFXIV) — radiant light & craftsmanship.*  
@@ -79,24 +79,64 @@ Web browsers compress, wash out, and muddy the videos you love. Phaenna restores
 
 ---
 
-## One-Command Installation (Everything in One Go)
+## Installation & Updates
 
-Every installer sets up **`mpv`**, **`yt-dlp`**, **`deno`** (YouTube JS challenge runtime), **`ffmpeg`**, a GPU terminal (`kitty` / `wezterm` if none is installed), and **Chromium** (only if no Chromium-based browser is already present for `[L]` Google Sign-In), then installs the **prebuilt `phaenna` release binary** with SHA256 verification (or compiles from source with `--from-source`) and runs `phaenna doctor`.
+### macOS & Linux
 
-### Universal One-Liner (macOS & Linux)
+#### 1. First-Time Install — Pick Your Terminal *(Important!)*
+> **Why this step matters:** Standard built-in terminals make video thumbnails and album covers look blurry or pixelated. Using **Ghostty** or **Kitty** gives you razor-sharp full-resolution artwork, smooth scrolling, crisp colors, and clean transparent backgrounds.
 
+Choose **Ghostty** or **Kitty** (this installs your chosen terminal plus `mpv`, `yt-dlp`, `deno`, `ffmpeg`, and `phaenna` in one go):
+
+**Option A — Install with Ghostty:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.sh | bash -s -- --terminal ghostty
 ```
 
-*(Pass `--from-source` to compile locally with Cargo instead of downloading the prebuilt binary: `curl -fsSL https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.sh | bash -s -- --from-source`.)*
+**Option B — Install with Kitty:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.sh | bash -s -- --terminal kitty
+```
+
+#### 2. Update Phaenna *(Already Have a Terminal)*
+Updates only **`phaenna`** and media tools (`mpv`, `yt-dlp`, `deno`, `ffmpeg`) without reinstalling a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.sh | bash -s -- --no-terminal
+```
+
+*(Want to compile from source instead? Add `--from-source` to any command above.)*
+
+---
 
 ### Windows 10 / 11 (PowerShell)
 
-Installs `mpv`, `yt-dlp`, `deno`, `ffmpeg`, `WezTerm` / `Windows Terminal` (Edge is already built in for Google Sign-In), and `phaenna.exe`:
+#### 1. First-Time Install — Pick Your Terminal *(Important!)*
+> **Why this step matters:** The classic Windows Command Prompt and PowerShell window cannot display sharp inline video thumbnails or album covers. Pick one of these three modern Windows terminals for crisp, unpixelated artwork, smooth performance, and clean transparency:
+> - **WezTerm** — Fast, GPU-powered, super crisp thumbnails and rich customization.
+> - **Rio** — Ultra-fast modern Rust terminal (the closest Windows sibling to Ghostty/Kitty) with sharp inline artwork.
+> - **Windows Terminal** — Official modern Windows terminal with built-in crisp image support and zero setup friction.
+
+**Option A — Install with WezTerm:**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.ps1))) -Terminal wezterm
+```
+
+**Option B — Install with Rio:**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.ps1))) -Terminal rio
+```
+
+**Option C — Install with Windows Terminal:**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.ps1))) -Terminal wt
+```
+
+#### 2. Update Phaenna *(Already Have a Terminal)*
+Updates only **`phaenna.exe`** and media tools (`mpv`, `yt-dlp`, `deno`, `ffmpeg`) without touching your terminal:
 
 ```powershell
-irm https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/abdullah-binmadhi/Phaenna/main/install.ps1))) -NoTerminal
 ```
 
 ### Raspberry Pi / Linux ARM64 (Opt-In)

@@ -1,7 +1,9 @@
-//! Responsive 2x3 Content-Clamped Bento Command Matrix (`?`) & Non-Blocking Toast.
+//! Minimalist, Consumer-Friendly Scrollable Shortcut Guide (`?`) & Non-Blocking Toast.
 
-use crate::state::{active_modal_rect, centered_rect, help_modal_rect, ActiveOverlay, AppState, HelpHit, Screen};
-use crate::ui::theme::ThemePalette;
+use crate::state::{
+    active_modal_rect, centered_rect, help_modal_rect, ActiveOverlay, AppState, HelpCategory,
+    HelpHit,
+};
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -10,134 +12,150 @@ use ratatui::{
     Frame,
 };
 
-fn truncate_words(s: &str, max_chars: usize) -> String {
-    let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    if max_chars <= 3 {
-        return trimmed.chars().take(max_chars).collect();
-    }
-    let limit = max_chars - 3;
-    let mut byte_end = 0usize;
-    let mut last_space = None;
-    for (i, (b_idx, ch)) in trimmed.char_indices().enumerate() {
-        if i >= limit {
-            break;
-        }
-        byte_end = b_idx + ch.len_utf8();
-        if ch.is_whitespace() {
-            last_space = Some(b_idx);
-        }
-    }
-    let cut = last_space.filter(|&p| p >= byte_end / 2).unwrap_or(byte_end);
-    format!("{}...", trimmed[..cut].trim_end())
+struct ShortcutSection {
+    category: HelpCategory,
+    heading: &'static str,
+    entries: &'static [(&'static str, &'static str)],
 }
 
-fn cmd_row(
-    key_str: &str,
-    desc_str: &str,
-    scope_tag: &str,
-    inner_w: u16,
-    theme: &ThemePalette,
-) -> Line<'static> {
-    let key_w = if inner_w >= 50 { 15 } else { 12 };
-    let key_fit: String = if key_str.chars().count() > key_w {
-        key_str.chars().take(key_w).collect()
-    } else {
-        key_str.to_string()
-    };
-    let key_col = format!(" {key_fit:<key_w$} ");
-    let fixed_left = key_w + 4; // key_col (key_w + 2) + "│ " (2)
+const SHORTCUT_SECTIONS: &[ShortcutSection] = &[
+    ShortcutSection {
+        category: HelpCategory::Browsing,
+        heading: "BROWSING & FEEDS",
+        entries: &[
+            ("Arrows / h j k l", "Move around video grids, playlists, and menus"),
+            ("Enter / Space", "Open video details (Enter) or play the video right away (Space)"),
+            ("1 - 7 / Tab", "Switch top tabs (Continue Watching, Home, Shorts, Subscriptions, History, Watch Later, Music)"),
+            ("PgDn / PgUp", "Scroll down a full page and automatically load more videos"),
+            ("g / G", "Jump straight to the top (g) or bottom (G) of the current feed"),
+            ("f", "Open Filter & Sort options (All, Longform, Shorts, newest, most viewed)"),
+            ("S", "Switch Shorts between Algorithm Suggested and Subscribed channels"),
+            ("r", "Refresh your feeds to check for newly uploaded videos"),
+            ("a / w / D", "Add to Continue Watching (a), toggle Watch Later (w), or Download offline (D)"),
+            ("v / x / X", "Toggle Queue Deck vs Grid (v), remove item (x), or clear finished items (X)"),
+        ],
+    },
+    ShortcutSection {
+        category: HelpCategory::Playback,
+        heading: "VIDEO PLAYBACK & STUDIO (p)",
+        entries: &[
+            ("p", "Open Playback Studio to adjust quality, 4K shaders, speed, audio, and captions"),
+            ("Space / k", "Play or pause video playback"),
+            ("j / l", "Skip backward 10 seconds (j) or forward 10 seconds (l)"),
+            ("Left / Right", "Step backward or forward 5 seconds inside the video player"),
+            ("- / +", "Lower or raise playback volume in 5% steps"),
+            ("d", "Switch between the creator's original voice and an AI-dubbed audio track"),
+            ("c", "Toggle video subtitles / captions on or off"),
+            ("f / Esc", "Toggle fullscreen video playback"),
+            ("p / P (in mpv)", "Float video in Picture-in-Picture (p) or cycle corner & size (P)"),
+            ("i / I (in mpv)", "Show the video info overlay for 6 seconds (i) or pin it live (I)"),
+        ],
+    },
+    ShortcutSection {
+        category: HelpCategory::Music,
+        heading: "YOUTUBE MUSIC (Tab 7)",
+        entries: &[
+            ("Click / Double-Click", "Single-click previews a song or album; double-click (or Enter) plays or opens it"),
+            ("Space", "Play or pause the current track"),
+            ("< / >", "Jump to the previous or next song in your music queue"),
+            ("K", "Send the selected song straight into your Karaoke playlist"),
+            ("e", "Open the 10-Band Audio Equalizer with 18 curated sound profiles"),
+            ("s / ,", "Open Music Settings (audio quality, loudness, stereo mode)"),
+            ("d", "Show or hide the right-side Up Next & Synced Lyrics drawer"),
+            ("/", "Search YouTube Music for songs, albums, artists, and playlists"),
+        ],
+    },
+    ShortcutSection {
+        category: HelpCategory::Karaoke,
+        heading: "KARAOKE STAGE",
+        entries: &[
+            ("Enter / Click", "Start singing any song in your Karaoke queue immediately"),
+            ("z", "Change lyric size between Normal (1x), Large (2x), and Jumbo (3x)"),
+            ("w / W", "Slow down (w) or speed up (W) the green word-coloring sweep (saved per song)"),
+            ("[ / ]", "Nudge lyric timing earlier ([) or later (]) if lyrics feel slightly off-beat"),
+            ("v", "Cycle vocal reduction mode (Original, Reduced Vocals, Instrumental)"),
+            ("F / f", "Toggle Fullscreen Karaoke Stage for maximum lyric space"),
+            ("Tab", "Show or hide the floating song queue while in Fullscreen"),
+            ("Left / Right", "Highlight the 4 stage controls with brackets and press Enter to adjust"),
+            ("/ / d", "Search and add a song to Karaoke (/) or remove the selected song (d)"),
+        ],
+    },
+    ShortcutSection {
+        category: HelpCategory::Detail,
+        heading: "VIDEO DETAILS & COMMENTS",
+        entries: &[
+            ("Tab / Shift+Tab", "Switch focus between Video Info, Chapters, and Comments"),
+            ("u / v", "Like (u) or Dislike (v) the current video"),
+            ("c", "Open the creator's full Channel page"),
+            ("Enter / h / l", "Expand or collapse a comment thread and jump between replies"),
+            ("m / r", "Write a new comment (m) or reply directly to the selected comment (r)"),
+            ("t / T / g", "Translate a comment (t), an entire thread (T), or pick target language (g)"),
+        ],
+    },
+    ShortcutSection {
+        category: HelpCategory::Tools,
+        heading: "SEARCH, PULSE, SYSTEM & MOUSE",
+        entries: &[
+            ("/", "Open Search Studio (paste any YouTube link or search with live suggestions)"),
+            ("A", "Open Phaenna Pulse (your watch stats, time saved, top creators & unfinished videos)"),
+            ("c", "Open the 7-Day Upload Radar calendar for your subscribed channels"),
+            ("s / ,", "Open the Settings & Command Hub"),
+            ("L / T / U", "Manage Google Sign-In (L), switch color theme (T), or check for updates (U)"),
+            ("m / C", "Open the Mobile Phone QR Remote (m) or Cast to a Smart TV (C)"),
+            ("Left-Click", "Click any tab, button, video card, progress bar, or queue item"),
+            ("Right-Click", "Close the open popup or step back to the previous screen"),
+            ("Mouse Wheel", "Scroll smoothly through feeds, playlists, comments, and this guide"),
+        ],
+    },
+];
 
-    let tag_full = format!(" [{scope_tag}] ");
-    let tag_compact = format!(" [{scope_tag}]");
-    let tag_col = if (inner_w as usize) >= fixed_left + 26 + tag_full.chars().count() {
-        tag_full
-    } else if (inner_w as usize) >= fixed_left + 16 + tag_compact.chars().count() {
-        tag_compact
-    } else {
-        String::new()
-    };
-
-    let desc_budget = (inner_w as usize).saturating_sub(fixed_left + tag_col.chars().count());
-    let fitted = truncate_words(desc_str, desc_budget);
-    let padded_desc = format!("{fitted:<desc_budget$}");
-
-    let mut spans = vec![
-        Span::styled(
-            key_col,
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("│ ", Style::default().fg(theme.divider)),
-        Span::styled(padded_desc, Style::default().fg(theme.text)),
-    ];
-    if !tag_col.is_empty() {
-        spans.push(Span::styled(tag_col, Style::default().fg(theme.text_dim)));
-    }
-    Line::from(spans)
+enum GuideRow {
+    Heading(&'static str),
+    Entry(&'static str, &'static str),
+    Spacer,
 }
 
-fn render_session_strip(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
-    if area.width < 20 || area.height == 0 {
-        return;
+fn build_guide_rows(category: HelpCategory) -> Vec<GuideRow> {
+    let mut rows = Vec::new();
+    for sec in SHORTCUT_SECTIONS {
+        if category != HelpCategory::All && sec.category != category {
+            continue;
+        }
+        if !rows.is_empty() {
+            rows.push(GuideRow::Spacer);
+        }
+        rows.push(GuideRow::Heading(sec.heading));
+        for &(k, desc) in sec.entries {
+            rows.push(GuideRow::Entry(k, desc));
+        }
     }
-    let screen_lbl = match state.screen {
-        Screen::Home => "HOME",
-        Screen::Detail => "DETAIL",
-        Screen::Channel => "CHANNEL",
-    };
-    let shader_lbl = if area.width >= 106 {
-        state.config.shader_mode.short_label()
-    } else {
-        state.config.shader_mode.as_str()
-    };
-    let left_text = format!(
-        " SESSION: {screen_lbl} | Player: {} {} | Shader: {shader_lbl} | Perf: {} {} | Live: {} ",
-        state.config.player.as_str(),
-        state.config.quality.short_badge(),
-        state.config.performance_mode.short_badge(),
-        state.config.motion_mode.short_badge(),
-        state.config.live_mode.short_badge(),
-    );
-    let auth_text = if state.auth_vault.is_authenticated() {
-        " AUTH: Connected [L] "
-    } else {
-        " AUTH: Guest [L] "
-    };
+    rows
+}
 
-    let w = area.width as usize;
-    let auth_len = auth_text.chars().count();
-    let max_left = w.saturating_sub(auth_len + 1);
-    let left_fitted = truncate_words(&left_text, max_left);
-    let left_len = left_fitted.chars().count();
-    let gap = w.saturating_sub(left_len + auth_len);
-    let strip_bg = Color::Reset;
-
-    let line = Line::from(vec![
-        Span::styled(
-            left_fitted,
-            Style::default()
-                .fg(theme.primary)
-                .bg(strip_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" ".repeat(gap), Style::default().bg(strip_bg)),
-        Span::styled(
-            auth_text,
-            Style::default()
-                .fg(if state.auth_vault.is_authenticated() {
-                    Color::Rgb(52, 211, 153)
-                } else {
-                    theme.accent
-                })
-                .bg(strip_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+fn wrap_description(text: &str, max_w: usize) -> Vec<String> {
+    let w = max_w.max(16);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let wlen = word.chars().count();
+        let clen = cur.chars().count();
+        if cur.is_empty() {
+            cur.push_str(word);
+        } else if clen + 1 + wlen <= w {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            out.push(cur);
+            cur = word.to_string();
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
 }
 
 pub fn render_help_modal(frame: &mut Frame, state: &mut AppState) {
@@ -147,13 +165,72 @@ pub fn render_help_modal(frame: &mut Frame, state: &mut AppState) {
         .unwrap_or_else(|| help_modal_rect(frame.area()));
     frame.render_widget(Clear, area);
 
+    let inner_w_est = area.width.saturating_sub(4) as usize;
+    let key_col_w: usize = if inner_w_est >= 84 { 21 } else { 17 };
+    let desc_col_w = inner_w_est.saturating_sub(key_col_w + 6).max(20);
+
+    // Pre-build rendered lines so we know exact total height for clean scrollbar + header counter
+    let raw_rows = build_guide_rows(state.help_category);
+    let mut rendered_lines: Vec<Line<'static>> = Vec::new();
+    for row in raw_rows {
+        match row {
+            GuideRow::Spacer => rendered_lines.push(Line::raw("")),
+            GuideRow::Heading(h) => {
+                rendered_lines.push(Line::from(Span::styled(
+                    format!(" {h}"),
+                    Style::default()
+                        .fg(theme.secondary)
+                        .add_modifier(Modifier::BOLD),
+                )));
+            }
+            GuideRow::Entry(k, desc) => {
+                let wrapped = wrap_description(desc, desc_col_w);
+                for (wi, seg) in wrapped.into_iter().enumerate() {
+                    let key_txt = if wi == 0 {
+                        format!("  {k:<w$} ", w = key_col_w)
+                    } else {
+                        format!("  {:<w$} ", "", w = key_col_w)
+                    };
+                    rendered_lines.push(Line::from(vec![
+                        Span::styled(
+                            key_txt,
+                            Style::default()
+                                .fg(theme.accent)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled("│ ", Style::default().fg(theme.divider)),
+                        Span::styled(seg, Style::default().fg(theme.text)),
+                    ]));
+                }
+            }
+        }
+    }
+
+    let list_h = area.height.saturating_sub(7) as usize;
+    let total_lines = rendered_lines.len();
+    let max_scroll = total_lines.saturating_sub(list_h.max(1));
+    state.help_max_scroll = max_scroll;
+    state.help_scroll = state.help_scroll.min(max_scroll);
+
+    let title_right = if total_lines > list_h.max(1) {
+        let start = state.help_scroll + 1;
+        let end = (state.help_scroll + list_h).min(total_lines);
+        format!(" {start}-{end} of {total_lines} · Scroll ↑/↓ ")
+    } else {
+        format!(" {total_lines} shortcuts ")
+    };
+
     let outer = Block::default()
-        .title(Span::styled(
-            " PHAENNA — KEYBOARD & MOUSE COMMAND MATRIX ",
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        ))
+        .title(Line::from(vec![
+            Span::styled(
+                " ◈ PHAENNA SHORTCUT GUIDE ",
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("·", Style::default().fg(theme.divider)),
+            Span::styled(title_right, Style::default().fg(theme.text_dim)),
+        ]))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.primary));
@@ -161,184 +238,144 @@ pub fn render_help_modal(frame: &mut Frame, state: &mut AppState) {
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
 
-    if inner.width < 30 || inner.height < 10 {
+    if inner.width < 34 || inner.height < 10 {
         return;
     }
 
-    let compact_mode = inner.height < 26;
-    let rows = if compact_mode {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Ratio(1, 3),
-                Constraint::Ratio(1, 3),
-                Constraint::Ratio(1, 3),
-                Constraint::Length(1),
-            ])
-            .split(inner)
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1), // Session strip
-                Constraint::Length(8), // Bento Row 1
-                Constraint::Length(8), // Bento Row 2
-                Constraint::Length(8), // Bento Row 3
-                Constraint::Min(1),    // Interactive Quick-Launch Footer
-            ])
-            .split(inner)
-    };
-
-    render_session_strip(frame, rows[0], state, theme);
-
-    let r1_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(rows[1]);
-    let r2_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(rows[2]);
-    let r3_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(rows[3]);
-
-    let cards = [
-        (
-            r1_cols[0],
-            " 1. Navigation & Feed Shelves ",
-            [
-                ("h/l, j/k", "Move grid or queue cursor", "Feed"),
-                ("PgDn/^d, PgUp", "Scroll page & load more", "Page"),
-                ("g/Home, G/End", "Jump top / end (+fetch)", "Jump"),
-                ("Tab/S-Tab, 1..6", "Switch feed shelf 1..6", "Tab"),
-                ("S / f", "Shorts src / Filter+Sort", "View"),
-                ("r / n / ]", "Refresh all / Next batch", "Sync"),
-            ],
-        ),
-        (
-            r1_cols[1],
-            " 2. Playback, Queue & Live Stream ",
-            [
-                ("Space / Enter", "Instant Play / Detail", "Play"),
-                ("p", "Open Playback Studio & EQ", "Studio"),
-                ("E / S / R / L", "Edge / Start / Radio / Mode", "Live"),
-                ("a / +, w, D", "Queue / WatchLater / Save", "Lib"),
-                ("v / X", "Queue Grid / Clear done", "Queue"),
-                ("x / d, K / J", "Remove / Move Queue slot", "Queue"),
-            ],
-        ),
-        (
-            r2_cols[0],
-            " 3. Detail Deck & Reddit Comments ",
-            [
-                ("i / Enter, Esc", "Open Detail / Pop history", "Deck"),
-                ("Tab / Shift+Tab", "Focus Info / Chap / Tree", "Pane"),
-                ("u / v, c", "Like / Dislike / Channel", "Vote"),
-                ("h / l, Enter", "Fold thread / Jump parent", "Tree"),
-                ("m / r / n", "Comment / Reply / More", "Post"),
-                ("t / T / g", "Translate node/thread/lng", "AI-TL"),
-            ],
-        ),
-        (
-            r2_cols[1],
-            " 4. Playback Studio (p) & Live IPC ",
-            [
-                ("h/l/Tab, j/k", "Focus pane / Adjust value", "Studio"),
-                ("s / m / t / v", "Shader, Perf, 120Hz, Live", "Eng"),
-                ("d / L / n", "AI Dub / Lang / Loudnorm", "Audio"),
-                ("c / y / o", "Subs / Style / Skip Outro", "Subs"),
-                ("space, -/+, [/]", "Pause / Vol+-5% / Speed", "IPC"),
-                ("p/P, i/I, g, X", "PiP / Bento HUD / Gov / Stop", "mpv"),
-            ],
-        ),
-        (
-            r3_cols[0],
-            " 5. Search (/), Analysis (A) & Radar ",
-            [
-                ("/, Tab, Enter", "Search / Suggest / Detail", "Find"),
-                ("^t ^d ^u ^s", "Type, Date, Dur & Sort", "Filter"),
-                ("^w ^g, ^n", "Watched / Scope / Load+", "Scope"),
-                ("^p ^a ^l ^c", "Play / Queue / Later / Ch", "Act"),
-                ("A, 1..3, h/l", "Tabs, Range, o:YT b/B:Goal", "Stats"),
-                ("c, h/l, [/], f", "Radar day, week & status", "Radar"),
-            ],
-        ),
-        (
-            r3_cols[1],
-            " 6. System, Companion, Auth & Mouse ",
-            [
-                ("s / ,", "Fuzzy Command Hub", "Sys"),
-                ("L / T / U", "Account / Theme / Update", "Auth"),
-                ("m / C", "QR Remote / TV Cast Scan", "Cast"),
-                ("Left / DblClick", "Click UI / Fold comments", "Mouse"),
-                ("Right-Click", "Close modal or step back", "Mouse"),
-                ("Mouse Wheel", "Scroll feed, tree & chaps", "Mouse"),
-            ],
-        ),
-    ];
-
-    for (rect, title, entries) in cards {
-        let blk = Block::default()
-            .title(Span::styled(
-                title,
-                Style::default()
-                    .fg(theme.secondary)
-                    .add_modifier(Modifier::BOLD),
-            ))
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.border_idle));
-        let card_inner = blk.inner(rect);
-        let max_lines = card_inner.height as usize;
-        let lines: Vec<Line> = entries
-            .iter()
-            .take(max_lines)
-            .map(|(k, d, tag)| cmd_row(k, d, tag, card_inner.width, theme))
-            .collect();
-        frame.render_widget(Paragraph::new(lines).block(blk), rect);
-    }
-
-    let footer_cols = Layout::default()
-        .direction(Direction::Horizontal)
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .horizontal_margin(1)
         .constraints([
-            Constraint::Percentage(14),
-            Constraint::Percentage(12),
-            Constraint::Percentage(12),
-            Constraint::Percentage(12),
-            Constraint::Percentage(12),
-            Constraint::Percentage(12),
-            Constraint::Percentage(12),
-            Constraint::Percentage(14),
+            Constraint::Length(1), // 0: Category Filter Tabs
+            Constraint::Length(1), // 1: Thin horizontal divider
+            Constraint::Min(4),    // 2: Scrollable Shortcut List + Scrollbar
+            Constraint::Length(1), // 3: Thin horizontal divider
+            Constraint::Length(1), // 4: Quick Open bar
         ])
-        .split(rows[4]);
+        .split(inner);
 
-    let footer_actions = [
-        ("[s]", "Fuzzy Hub", HelpHit::OpenSettings, theme.primary),
-        ("[/]", "Search", HelpHit::OpenSearch, theme.primary),
-        ("[p]", "Studio", HelpHit::OpenStudio, theme.primary),
-        ("[A]", "Stats", HelpHit::OpenAnalytics, theme.secondary),
-        ("[c]", "Radar", HelpHit::OpenCalendar, theme.secondary),
-        ("[L]", "Auth", HelpHit::OpenLogin, theme.accent),
-        ("[T]", "Theme", HelpHit::CycleTheme, theme.accent),
-        ("[Esc/?]", "Close", HelpHit::Close, theme.text_dim),
-    ];
-
-    for (idx, (k, lbl, hit, col)) in footer_actions.into_iter().enumerate() {
-        let r = footer_cols[idx];
-        let pill = Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!("{k} "),
-                Style::default().fg(col).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(lbl, Style::default().fg(theme.text)),
-        ]))
-        .alignment(Alignment::Center);
-        frame.render_widget(pill, r);
-        state.help_hitboxes.push((r, hit));
+    // 0. Category Filter Tabs (clickable, transparent Ink & Frame with `[ ... ]` on active)
+    let mut tab_spans: Vec<Span> = Vec::new();
+    let mut tx = chunks[0].x;
+    let max_tx = chunks[0].x + chunks[0].width;
+    for cat in HelpCategory::ALL {
+        let active = state.help_category == cat;
+        let label = if active {
+            format!("[ {} ]", cat.label())
+        } else {
+            format!("  {}  ", cat.label())
+        };
+        let w = label.chars().count() as u16;
+        if tx + w > max_tx {
+            break;
+        }
+        state
+            .help_hitboxes
+            .push((Rect::new(tx, chunks[0].y, w, 1), HelpHit::SelectCategory(cat)));
+        tab_spans.push(Span::styled(
+            label,
+            if active {
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text_dim)
+            },
+        ));
+        tx += w;
+        if tx + 1 <= max_tx {
+            tab_spans.push(Span::raw(" "));
+            tx += 1;
+        }
     }
+    frame.render_widget(Paragraph::new(Line::from(tab_spans)), chunks[0]);
+
+    // 1. Divider
+    let div_str = "─".repeat(chunks[1].width as usize);
+    frame.render_widget(
+        Paragraph::new(Span::styled(div_str.clone(), Style::default().fg(theme.divider))),
+        chunks[1],
+    );
+
+    // 2. Scrollable Shortcut List + right-edge Scrollbar
+    let list_area = chunks[2];
+    let has_sb = total_lines > list_area.height as usize && list_area.width >= 20;
+    let text_area = Rect::new(
+        list_area.x,
+        list_area.y,
+        list_area.width.saturating_sub(if has_sb { 2 } else { 0 }),
+        list_area.height,
+    );
+    let visible: Vec<Line> = rendered_lines
+        .into_iter()
+        .skip(state.help_scroll)
+        .take(list_area.height as usize)
+        .collect();
+    frame.render_widget(Paragraph::new(visible), text_area);
+
+    if has_sb && list_area.height >= 2 {
+        let sb_x = list_area.x + list_area.width - 1;
+        let sb_h = list_area.height as usize;
+        let thumb_h = ((sb_h * sb_h) / total_lines.max(1)).clamp(1, sb_h);
+        let max_top = sb_h.saturating_sub(thumb_h);
+        let thumb_top = if max_scroll > 0 {
+            (state.help_scroll * max_top) / max_scroll
+        } else {
+            0
+        };
+        let mut sb_lines = Vec::with_capacity(sb_h);
+        for row in 0..sb_h {
+            if row >= thumb_top && row < thumb_top + thumb_h {
+                sb_lines.push(Line::from(Span::styled("█", Style::default().fg(theme.primary))));
+            } else {
+                sb_lines.push(Line::from(Span::styled("│", Style::default().fg(theme.divider))));
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(sb_lines),
+            Rect::new(sb_x, list_area.y, 1, list_area.height),
+        );
+    }
+
+    // 3. Divider
+    frame.render_widget(
+        Paragraph::new(Span::styled(div_str, Style::default().fg(theme.divider))),
+        chunks[3],
+    );
+
+    // 4. Clean Clickable Quick Open Bar
+    let footer_actions = [
+        ("Settings (s)", HelpHit::OpenSettings, theme.primary),
+        ("Search (/)", HelpHit::OpenSearch, theme.primary),
+        ("Studio (p)", HelpHit::OpenStudio, theme.primary),
+        ("Pulse (A)", HelpHit::OpenAnalytics, theme.secondary),
+        ("Radar (c)", HelpHit::OpenCalendar, theme.secondary),
+        ("Account (L)", HelpHit::OpenLogin, theme.accent),
+        ("Theme (T)", HelpHit::CycleTheme, theme.accent),
+        ("Close (Esc)", HelpHit::Close, theme.text_dim),
+    ];
+    let mut f_spans = vec![Span::styled(" Quick Open:  ", Style::default().fg(theme.text_dim))];
+    let mut fx = chunks[4].x + 14;
+    let max_fx = chunks[4].x + chunks[4].width;
+    for (lbl, hit, col) in footer_actions {
+        let w = lbl.chars().count() as u16;
+        if fx + w > max_fx {
+            break;
+        }
+        state
+            .help_hitboxes
+            .push((Rect::new(fx, chunks[4].y, w, 1), hit));
+        f_spans.push(Span::styled(
+            lbl,
+            Style::default().fg(col).add_modifier(Modifier::BOLD),
+        ));
+        fx += w;
+        if fx + 3 <= max_fx {
+            f_spans.push(Span::raw("   "));
+            fx += 3;
+        }
+    }
+    frame.render_widget(Paragraph::new(Line::from(f_spans)), chunks[4]);
 }
 
 pub fn render_toast(frame: &mut Frame, msg: &str, state: &AppState) {
@@ -518,8 +555,8 @@ mod tests {
         st.overlay = ActiveOverlay::Help;
         let full_area = Rect::new(0, 0, 170, 48);
         let modal = help_modal_rect(full_area);
-        assert_eq!(modal.width, 116);
-        assert_eq!(modal.height, 28);
+        assert_eq!(modal.width, 126);
+        assert_eq!(modal.height, 36);
         assert_eq!(active_modal_rect(full_area, ActiveOverlay::Help), Some(modal));
 
         let backend = TestBackend::new(170, 48);
@@ -532,53 +569,36 @@ mod tests {
             let line: String = (modal.x..modal.x + modal.width)
                 .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(" "))
                 .collect();
-            // Zero dead vertical rows inside modal: left and right halves both contain visible content
-            let chars: Vec<char> = line.chars().collect();
-            let left_non_border: String = chars[1..chars.len() / 2].iter().collect();
-            let right_non_border: String = chars[chars.len() / 2..chars.len() - 1].iter().collect();
-            assert!(
-                !left_non_border.trim().is_empty(),
-                "Dead/empty left row at y={y}: {line:?}"
-            );
-            assert!(
-                !right_non_border.trim().is_empty(),
-                "Dead/empty right row at y={y}: {line:?}"
-            );
             rows_text.push(line);
+        }
+        // Strictly transparent Ink & Frame across entire Shortcut Guide
+        for cell in buf.content() {
+            assert_eq!(cell.bg, Color::Reset, "unexpected solid bg {:?} on '{}'", cell.bg, cell.symbol());
         }
 
         let joined = rows_text.join("\n");
-        assert!(!joined.contains("SpaceWatch"));
-        for card_title in [
-            "1. Navigation & Feed Shelves",
-            "2. Playback, Queue & Live Stream",
-            "3. Detail Deck & Reddit Comments",
-            "4. Playback Studio (p) & Live IPC",
-            "5. Search (/), Analysis (A) & Radar",
-            "6. System, Companion, Auth & Mouse",
-        ] {
-            assert!(joined.contains(card_title), "Missing card title: {card_title}");
-        }
+        assert!(joined.contains("PHAENNA SHORTCUT GUIDE"));
+        assert!(joined.contains("BROWSING & FEEDS"));
+        assert!(st.help_max_scroll > 0, "All-category guide should be scrollable");
+        assert!(st.help_hitboxes.iter().any(|(_, h)| *h == HelpHit::SelectCategory(HelpCategory::Karaoke)));
+        assert!(st.help_hitboxes.iter().any(|(_, h)| *h == HelpHit::OpenSettings));
 
-        // Every command table row must have explicit spacing around `│` and before `[Scope]`
-        let cmd_lines: Vec<&str> = rows_text
+        // Filter to Karaoke category and verify plain-English Karaoke entries render cleanly
+        st.help_category = HelpCategory::Karaoke;
+        st.help_scroll = 0;
+        term.draw(|f| render_help_modal(f, &mut st)).unwrap();
+        let k_text: String = term
+            .backend()
+            .buffer()
+            .content()
             .iter()
-            .filter(|l| l.contains(" │ "))
-            .map(|s| s.as_str())
+            .map(|c| c.symbol())
             .collect();
-        assert_eq!(cmd_lines.len(), 18, "Expected 18 dual-card rows (36 card entries total)");
-        for line in cmd_lines {
-            assert!(line.contains(" │ "), "Missing space around divider: {line:?}");
-            assert!(line.contains(" ["), "Missing space before scope tag: {line:?}");
-        }
-
-        // Verify all 8 interactive footer hitboxes exist and do not overlap
-        assert_eq!(st.help_hitboxes.len(), 8);
-        for w in st.help_hitboxes.windows(2) {
-            assert!(w[0].0.x + w[0].0.width <= w[1].0.x);
-        }
+        assert!(k_text.contains("KARAOKE STAGE"));
+        assert!(k_text.contains("Normal (1x), Large (2x), and Jumbo (3x)"));
 
         // Verify compact terminal fallback fits cleanly without panicking
+        st.help_category = HelpCategory::All;
         let compact_backend = TestBackend::new(96, 25);
         let mut compact_term = Terminal::new(compact_backend).unwrap();
         compact_term.draw(|f| render_help_modal(f, &mut st)).unwrap();

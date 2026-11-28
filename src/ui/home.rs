@@ -1396,6 +1396,7 @@ fn render_video_grid(
         state.queue_thumb_if_needed(&v.id, &v.best_thumbnail_url());
     }
 
+    state.home_card_hitboxes.clear();
     for (slot, idx) in (start_idx..end_idx).enumerate() {
         let r = slot / cols;
         let c = slot % cols;
@@ -1406,19 +1407,26 @@ fn render_video_grid(
             continue;
         }
         let card_rect = Rect::new(card_x, card_y, card_w, card_h);
+        state.home_card_hitboxes.push((card_rect, idx));
         let v = &videos[idx];
         let focused = idx == cursor;
+        let hovered = state.home_hovered_index == Some(idx);
         let card_pal = if focused {
             state.active_palette_for(Some(&v.id))
         } else {
             *base_theme
         };
 
-        let card_inner = if focused && card_rect.width >= 6 && card_rect.height >= 6 {
+        let card_inner = if (focused || hovered) && card_rect.width >= 6 && card_rect.height >= 6 {
+            let border_col = if focused {
+                card_pal.primary
+            } else {
+                base_theme.secondary
+            };
             let blk = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(card_pal.primary));
+                .border_style(Style::default().fg(border_col));
             let inner = blk.inner(card_rect);
             frame.render_widget(blk, card_rect);
             inner

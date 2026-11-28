@@ -2,7 +2,7 @@
 
 use crate::state::{
     active_modal_rect, centered_rect, help_modal_rect, ActiveOverlay, AppState, ContextMenuAction,
-    HelpCategory, HelpHit,
+    HelpCategory, HelpHit, MusicContextAction, MusicContextTarget,
 };
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -493,6 +493,145 @@ pub fn render_video_context_menu(frame: &mut Frame, state: &mut AppState) {
     }
 }
 
+/// Renders the transparent Right-Click Context Menu for YouTube Music & Karaoke items.
+pub fn render_music_context_menu(frame: &mut Frame, state: &mut AppState) {
+    let Some(ref menu) = state.music_context_menu else {
+        return;
+    };
+    let theme = state.base_theme().clone();
+    let target = menu.target.clone();
+    let anchor_x = menu.anchor_x;
+    let anchor_y = menu.anchor_y;
+    let cursor = menu.cursor;
+    let spotify_green = Color::Rgb(30, 215, 96);
+
+    let items: Vec<(Option<MusicContextAction>, String, Color)> = match &target {
+        MusicContextTarget::ShelfItem(_, it) => {
+            use crate::api::ytmusic::YtmItemKind;
+            match it.kind {
+                YtmItemKind::Song | YtmItemKind::Video => {
+                    let is_liked = it
+                        .video_id
+                        .as_deref()
+                        .is_some_and(|v| state.music.liked_ids.contains(v));
+                    let mut v = vec![
+                        (Some(MusicContextAction::PlayNow), "Play Now".to_string(), spotify_green),
+                        (Some(MusicContextAction::PlayNext), "Play Next (Up Next)".to_string(), theme.text),
+                        (Some(MusicContextAction::StartRadio), "Start Radio Mix".to_string(), theme.text),
+                        (Some(MusicContextAction::AddToKaraoke), "Add to Karaoke".to_string(), theme.primary),
+                        (
+                            Some(MusicContextAction::ToggleLike),
+                            if is_liked { "Remove from Liked".to_string() } else { "Add to Liked Songs".to_string() },
+                            if is_liked { spotify_green } else { theme.text },
+                        ),
+                    ];
+                    if it.browse_id.is_some() {
+                        v.push((Some(MusicContextAction::OpenAlbum), "Open Album / Page".to_string(), theme.secondary));
+                    }
+                    v
+                }
+                YtmItemKind::Album | YtmItemKind::Playlist | YtmItemKind::Radio => vec![
+                    (Some(MusicContextAction::OpenItem), "Open Collection".to_string(), spotify_green),
+                    (Some(MusicContextAction::PlayNow), "Play All".to_string(), theme.text),
+                    (Some(MusicContextAction::SendAllToKaraoke), "Send All to Karaoke".to_string(), theme.primary),
+                ],
+                YtmItemKind::Artist => vec![
+                    (Some(MusicContextAction::OpenItem), "Open Artist Profile".to_string(), spotify_green),
+                ],
+            }
+        }
+        MusicContextTarget::UpNextTrack(_, tr) => {
+            let is_liked = state.music.liked_ids.contains(&tr.video_id);
+            vec![
+                (Some(MusicContextAction::PlayNow), "Play Now".to_string(), spotify_green),
+                (Some(MusicContextAction::AddToKaraoke), "Add to Karaoke".to_string(), theme.primary),
+                (
+                    Some(MusicContextAction::ToggleLike),
+                    if is_liked { "Remove from Liked".to_string() } else { "Add to Liked Songs".to_string() },
+                    if is_liked { spotify_green } else { theme.text },
+                ),
+                (None, "──────────────────────────".to_string(), theme.divider),
+                (Some(MusicContextAction::RemoveFromUpNext), "Remove from Up Next".to_string(), Color::Rgb(248, 113, 113)),
+            ]
+        }
+        MusicContextTarget::KaraokeTrack(_, _) => vec![
+            (Some(MusicContextAction::SingNow), "Sing Now".to_string(), spotify_green),
+            (Some(MusicContextAction::KaraokeMoveUp), "Move Up in Queue".to_string(), theme.text),
+            (Some(MusicContextAction::KaraokeMoveDown), "Move Down in Queue".to_string(), theme.text),
+            (None, "──────────────────────────".to_string(), theme.divider),
+            (Some(MusicContextAction::RemoveFromKaraoke), "Remove from Karaoke".to_string(), Color::Rgb(248, 113, 113)),
+        ],
+    };
+
+    let area = frame.area();
+    let menu_w: u16 = 32.min(area.width.saturating_sub(2).max(20));
+    let menu_h: u16 = (items.len() as u16 + 2).min(area.height.saturating_sub(2).max(4));
+    let x = if anchor_x + menu_w <= area.x + area.width {
+        anchor_x
+    } else {
+        (area.x + area.width).saturating_sub(menu_w)
+    };
+    let y = if anchor_y + menu_h <= area.y + area.height {
+        anchor_y
+    } else {
+        (area.y + area.height).saturating_sub(menu_h)
+    };
+    let rect = Rect::new(x, y, menu_w, menu_h);
+    frame.render_widget(Clear, rect);
+
+    let blk = Block::default()
+        .title(Span::styled(
+            " MUSIC ACTIONS ",
+            Style::default()
+                .fg(spotify_green)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(spotify_green));
+    let inner = blk.inner(rect);
+    frame.render_widget(blk, rect);
+
+    let mut hitboxes: Vec<(Rect, MusicContextAction)> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut action_idx = 0usize;
+    let inner_w = inner.width as usize;
+
+    for (row_offset, (act_opt, label, base_col)) in items.into_iter().enumerate() {
+        if row_offset as u16 >= inner.height {
+            break;
+        }
+        let row_y = inner.y + row_offset as u16;
+        if let Some(act) = act_opt {
+            let selected = action_idx == cursor;
+            action_idx += 1;
+            hitboxes.push((Rect::new(inner.x, row_y, inner.width, 1), act));
+            let fit: String = label.chars().take(inner_w.saturating_sub(4)).collect();
+            if selected {
+                lines.push(Line::from(vec![
+                    Span::styled(" [", Style::default().fg(spotify_green).add_modifier(Modifier::BOLD)),
+                    Span::styled(fit, Style::default().fg(spotify_green).add_modifier(Modifier::BOLD)),
+                    Span::styled("]", Style::default().fg(spotify_green).add_modifier(Modifier::BOLD)),
+                ]));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    format!("  {fit}"),
+                    Style::default().fg(base_col),
+                )));
+            }
+        } else {
+            let sep = "─".repeat(inner_w);
+            lines.push(Line::from(Span::styled(sep, Style::default().fg(theme.divider))));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    if let Some(ref mut m) = state.music_context_menu {
+        m.rect = rect;
+        m.hitboxes = hitboxes;
+    }
+}
+
 pub fn render_toast(frame: &mut Frame, msg: &str, state: &AppState) {
     let theme = state.base_theme();
     let area = frame.area();
@@ -770,5 +909,34 @@ mod tests {
         }
         let m = st.context_menu.as_ref().unwrap();
         assert_eq!(m.hitboxes.len(), 8);
+    }
+
+    #[test]
+    fn test_music_context_menu_renders_transparent_actions() {
+        let mut st = AppState::new(Config::default());
+        let item = crate::api::ytmusic::YtmShelfItem {
+            kind: crate::api::ytmusic::YtmItemKind::Song,
+            title: "knocking".into(),
+            subtitle: "Ken Carson".into(),
+            video_id: Some("abc12345678".into()),
+            browse_id: None,
+            playlist_id: None,
+            params: None,
+            thumb_url: String::new(),
+            duration_secs: Some(196),
+        };
+        st.open_music_context_menu(MusicContextTarget::ShelfItem(0, item), 15, 8);
+        let backend = TestBackend::new(120, 36);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| render_music_context_menu(f, &mut st)).unwrap();
+        let buf = term.backend().buffer();
+        let txt: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(txt.contains("Play Now"));
+        assert!(txt.contains("Add to Karaoke"));
+        assert!(txt.contains("Start Radio Mix"));
+        for cell in buf.content() {
+            assert_eq!(cell.bg, Color::Reset);
+        }
+        assert!(st.music_context_menu.as_ref().unwrap().hitboxes.len() >= 5);
     }
 }

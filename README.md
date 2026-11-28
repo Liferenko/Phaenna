@@ -5,7 +5,7 @@
           | | * | |           |  __/|  _  |/ ___ \| |___| |\  | |\  |/ ___ \
      ---  '-\---/-'  ---      |_|   |_| |_/_/   \_\_____|_| \_|_| \_/_/   \_\
        /   /  |  \   \
-          '   |   '         Terminal YouTube Studio  |  4K GLSL Mastering  |  v1.2
+          '   |   '         Terminal YouTube Studio  |  4K GLSL Mastering  |  v1.3
 ```
 
 > *Phaenna (FFXIV) — radiant light & craftsmanship.*  

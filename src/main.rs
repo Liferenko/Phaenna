@@ -5394,6 +5394,29 @@ async fn handle_music_mouse_event(
                     state.music.karaoke.hovered_hit = next_hover;
                     return true;
                 }
+            } else {
+                let next_m_hover = state
+                    .music
+                    .hitboxes
+                    .iter()
+                    .rev()
+                    .find(|(r, h)| {
+                        matches!(h, MusicHit::SelectItem(_))
+                            && r.width > 0
+                            && r.height > 0
+                            && mouse.column >= r.x
+                            && mouse.column < r.x + r.width
+                            && mouse.row >= r.y
+                            && mouse.row < r.y + r.height
+                    })
+                    .and_then(|(_, h)| match h {
+                        MusicHit::SelectItem(i) => Some(*i),
+                        _ => None,
+                    });
+                if state.music.hovered_index != next_m_hover {
+                    state.music.hovered_index = next_m_hover;
+                    return true;
+                }
             }
             return false;
         }
@@ -9340,6 +9363,100 @@ async fn execute_context_menu_action(
     }
 }
 
+async fn execute_music_context_action(
+    action: crate::state::MusicContextAction,
+    target: crate::state::MusicContextTarget,
+    state: &mut AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    use crate::state::{KaraokeHit, MusicContextAction, MusicContextTarget};
+    match (action, target) {
+        (MusicContextAction::PlayNow, MusicContextTarget::ShelfItem(idx, _)) => {
+            activate_music_item(idx, state, pool, tx, client).await;
+        }
+        (MusicContextAction::OpenItem, MusicContextTarget::ShelfItem(idx, it)) => {
+            if let Some(bid) = it.browse_id.clone() {
+                open_music_album_popup(it.title, bid, it.params, false, state, tx, client);
+            } else {
+                activate_music_item(idx, state, pool, tx, client).await;
+            }
+        }
+        (MusicContextAction::PlayNext, MusicContextTarget::ShelfItem(_, it)) => {
+            if let Some(tr) = it.to_track() {
+                let insert_pos = (state.music.queue_index + 1).min(state.music.queue.len());
+                state.music.queue.insert(insert_pos, tr.clone());
+                state.show_toast(format!("Playing next: {}", tr.title));
+            }
+        }
+        (MusicContextAction::StartRadio, MusicContextTarget::ShelfItem(_, it)) => {
+            if let Some(tr) = it.to_track() {
+                state.music.queue = vec![tr];
+                state.music.queue_index = 0;
+                play_music_track_at(0, None, true, state, pool, tx, client).await;
+                state.show_toast("Started Radio Mix");
+            }
+        }
+        (MusicContextAction::AddToKaraoke, MusicContextTarget::ShelfItem(_, it)) => {
+            if let Some(tr) = it.to_track() {
+                karaoke_ops::send_tracks_to_karaoke(vec![tr], state, pool, tx, client).await;
+            }
+        }
+        (MusicContextAction::SendAllToKaraoke, MusicContextTarget::ShelfItem(_, it)) => {
+            if let Some(tr) = it.to_track() {
+                karaoke_ops::send_tracks_to_karaoke(vec![tr], state, pool, tx, client).await;
+            } else if let Some(bid) = it.browse_id.clone() {
+                open_music_album_popup(it.title, bid, it.params, false, state, tx, client);
+                state.show_toast("Opened collection — click [Send All to Karaoke] inside");
+            }
+        }
+        (MusicContextAction::ToggleLike, MusicContextTarget::ShelfItem(_, it)) => {
+            if let Some(vid) = it.video_id {
+                toggle_music_track_like(vid, state, client);
+            }
+        }
+        (MusicContextAction::OpenAlbum, MusicContextTarget::ShelfItem(_, it)) => {
+            if let Some(bid) = it.browse_id {
+                open_music_album_popup(it.title, bid, it.params, false, state, tx, client);
+            }
+        }
+        (MusicContextAction::PlayNow, MusicContextTarget::UpNextTrack(idx, _)) => {
+            if idx < state.music.queue.len() {
+                play_music_track_at(idx, None, false, state, pool, tx, client).await;
+            }
+        }
+        (MusicContextAction::AddToKaraoke, MusicContextTarget::UpNextTrack(_, tr)) => {
+            karaoke_ops::send_tracks_to_karaoke(vec![tr], state, pool, tx, client).await;
+        }
+        (MusicContextAction::ToggleLike, MusicContextTarget::UpNextTrack(_, tr)) => {
+            toggle_music_track_like(tr.video_id, state, client);
+        }
+        (MusicContextAction::RemoveFromUpNext, MusicContextTarget::UpNextTrack(idx, _)) => {
+            if idx < state.music.queue.len() {
+                let removed = state.music.queue.remove(idx);
+                if state.music.queue_index >= state.music.queue.len() && !state.music.queue.is_empty() {
+                    state.music.queue_index = state.music.queue.len() - 1;
+                }
+                state.show_toast(format!("Removed '{}' from Up Next", removed.title));
+            }
+        }
+        (MusicContextAction::SingNow, MusicContextTarget::KaraokeTrack(idx, _)) => {
+            karaoke_ops::play_karaoke_entry_at(idx, state, pool, tx, client).await;
+        }
+        (MusicContextAction::KaraokeMoveUp, MusicContextTarget::KaraokeTrack(idx, _)) => {
+            karaoke_ops::handle_karaoke_hit(KaraokeHit::MoveItemUp(idx), state, pool, tx, client).await;
+        }
+        (MusicContextAction::KaraokeMoveDown, MusicContextTarget::KaraokeTrack(idx, _)) => {
+            karaoke_ops::handle_karaoke_hit(KaraokeHit::MoveItemDown(idx), state, pool, tx, client).await;
+        }
+        (MusicContextAction::RemoveFromKaraoke, MusicContextTarget::KaraokeTrack(idx, _)) => {
+            karaoke_ops::handle_karaoke_hit(KaraokeHit::RemoveItem(idx), state, pool, tx, client).await;
+        }
+        _ => {}
+    }
+}
+
 async fn handle_mouse_event(
     mouse: MouseEvent,
     state: &mut AppState,
@@ -9393,6 +9510,54 @@ async fn handle_mouse_event(
             }
             MouseEventKind::Down(MouseButton::Right) => {
                 state.context_menu = None;
+                state.kitty_flush_needed = true;
+                return true;
+            }
+            _ => return false,
+        }
+    }
+
+    // 0b. Active Music/Karaoke Right-Click Context Menu captures mouse events first
+    if let Some(menu) = state.music_context_menu.clone() {
+        let in_rect = |r: ratatui::layout::Rect| -> bool {
+            r.width > 0
+                && r.height > 0
+                && mouse.column >= r.x
+                && mouse.column < r.x + r.width
+                && mouse.row >= r.y
+                && mouse.row < r.y + r.height
+        };
+        match mouse.kind {
+            MouseEventKind::Moved => {
+                if let Some((idx, _)) = menu
+                    .hitboxes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (r, _))| in_rect(*r))
+                {
+                    if let Some(ref mut m) = state.music_context_menu {
+                        if m.cursor != idx {
+                            m.cursor = idx;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some((_, act)) = menu.hitboxes.iter().find(|(r, _)| in_rect(*r)).copied() {
+                    let target = menu.target.clone();
+                    state.music_context_menu = None;
+                    state.kitty_flush_needed = true;
+                    execute_music_context_action(act, target, state, pool, tx, client).await;
+                    return true;
+                }
+                state.music_context_menu = None;
+                state.kitty_flush_needed = true;
+                return true;
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                state.music_context_menu = None;
                 state.kitty_flush_needed = true;
                 return true;
             }
@@ -10219,11 +10384,54 @@ async fn handle_mouse_event(
 
     match mouse.kind {
         MouseEventKind::Moved => {
-            if state.music.section == YtmSection::Karaoke {
+            if active_cat == Category::Music {
+                if state.music.section == YtmSection::Karaoke {
+                    let next_hover = state
+                        .music
+                        .karaoke
+                        .hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| {
+                            r.width > 0
+                                && r.height > 0
+                                && mouse.column >= r.x
+                                && mouse.column < r.x + r.width
+                                && mouse.row >= r.y
+                                && mouse.row < r.y + r.height
+                        })
+                        .map(|(_, h)| *h);
+                    if state.music.karaoke.hovered_hit != next_hover {
+                        state.music.karaoke.hovered_hit = next_hover;
+                        return true;
+                    }
+                } else {
+                    let next_m_hover = state
+                        .music
+                        .hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, h)| {
+                            matches!(h, MusicHit::SelectItem(_))
+                                && r.width > 0
+                                && r.height > 0
+                                && mouse.column >= r.x
+                                && mouse.column < r.x + r.width
+                                && mouse.row >= r.y
+                                && mouse.row < r.y + r.height
+                        })
+                        .and_then(|(_, h)| match h {
+                            MusicHit::SelectItem(i) => Some(*i),
+                            _ => None,
+                        });
+                    if state.music.hovered_index != next_m_hover {
+                        state.music.hovered_index = next_m_hover;
+                        return true;
+                    }
+                }
+            } else {
                 let next_hover = state
-                    .music
-                    .karaoke
-                    .hitboxes
+                    .home_card_hitboxes
                     .iter()
                     .rev()
                     .find(|(r, _)| {
@@ -10234,9 +10442,9 @@ async fn handle_mouse_event(
                             && mouse.row >= r.y
                             && mouse.row < r.y + r.height
                     })
-                    .map(|(_, h)| *h);
-                if state.music.karaoke.hovered_hit != next_hover {
-                    state.music.karaoke.hovered_hit = next_hover;
+                    .map(|(_, idx)| *idx);
+                if state.home_hovered_index != next_hover {
+                    state.home_hovered_index = next_hover;
                     return true;
                 }
             }
@@ -10335,14 +10543,29 @@ async fn handle_mouse_event(
                 let hit = if cw_deck {
                     continue_watching_row_at(grid_area, mouse.column, mouse.row, scroll, total)
                 } else {
-                    grid_card_index_at_for_size(
-                        card_grid,
-                        mouse.column,
-                        mouse.row,
-                        scroll,
-                        total,
-                        state.config.grid_card_size,
-                    )
+                    state
+                        .home_card_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| {
+                            r.width > 0
+                                && r.height > 0
+                                && mouse.column >= r.x
+                                && mouse.column < r.x + r.width
+                                && mouse.row >= r.y
+                                && mouse.row < r.y + r.height
+                        })
+                        .map(|(_, idx)| *idx)
+                        .or_else(|| {
+                            grid_card_index_at_for_size(
+                                card_grid,
+                                mouse.column,
+                                mouse.row,
+                                scroll,
+                                total,
+                                state.config.grid_card_size,
+                            )
+                        })
                 };
                 if let Some(idx) = hit {
                     if state.category_cursors[state.active_category] == idx {
@@ -10378,33 +10601,103 @@ async fn handle_mouse_event(
             }
         }
         MouseEventKind::Down(MouseButton::Right) => {
-            if active_cat != Category::Music {
-                let videos = state.current_filtered_videos();
-                let hit_idx = if cw_deck {
-                    let vis_rows = (grid_area.height as usize / 4).max(1);
-                    let cur = state.category_cursors[state.active_category]
-                        .min(videos.len().saturating_sub(1));
-                    let start = cur.saturating_sub(vis_rows.saturating_sub(1));
-                    if mouse.row >= grid_area.y + 1
-                        && mouse.row < grid_area.y + grid_area.height.saturating_sub(1)
+            if active_cat == Category::Music {
+                let in_rect = |r: ratatui::layout::Rect| -> bool {
+                    r.width > 0
+                        && r.height > 0
+                        && mouse.column >= r.x
+                        && mouse.column < r.x + r.width
+                        && mouse.row >= r.y
+                        && mouse.row < r.y + r.height
+                };
+                if state.music.section == YtmSection::Karaoke {
+                    if let Some((_, crate::state::KaraokeHit::SelectItem(idx))) = state
+                        .music
+                        .karaoke
+                        .hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, h)| matches!(h, crate::state::KaraokeHit::SelectItem(_)) && in_rect(*r))
+                        .copied()
                     {
-                        let rel = ((mouse.row - (grid_area.y + 1)) as usize) / 4;
-                        let idx = start + rel;
-                        (idx < videos.len()).then_some(idx)
-                    } else {
-                        None
+                        if let Some(entry) = state.music.karaoke.items.get(idx).cloned() {
+                            state.music.karaoke.cursor = idx;
+                            state.open_music_context_menu(
+                                crate::state::MusicContextTarget::KaraokeTrack(idx, entry),
+                                mouse.column,
+                                mouse.row,
+                            );
+                            return true;
+                        }
                     }
+                } else if let Some((_, hit)) = state
+                    .music
+                    .hitboxes
+                    .iter()
+                    .rev()
+                    .find(|(r, h)| {
+                        matches!(h, MusicHit::SelectItem(_) | MusicHit::SelectQueueTrack(_))
+                            && in_rect(*r)
+                    })
+                    .copied()
+                {
+                    match hit {
+                        MusicHit::SelectItem(idx) => {
+                            let items = state.music.selectable_items();
+                            if let Some(it) = items.get(idx).cloned() {
+                                state.music.cursor = idx;
+                                state.open_music_context_menu(
+                                    crate::state::MusicContextTarget::ShelfItem(idx, it),
+                                    mouse.column,
+                                    mouse.row,
+                                );
+                                return true;
+                            }
+                        }
+                        MusicHit::SelectQueueTrack(idx) => {
+                            if let Some(tr) = state.music.queue.get(idx).cloned() {
+                                state.music.queue_cursor = idx;
+                                state.open_music_context_menu(
+                                    crate::state::MusicContextTarget::UpNextTrack(idx, tr),
+                                    mouse.column,
+                                    mouse.row,
+                                );
+                                return true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                let videos = state.current_filtered_videos();
+                let scroll = state.grid_scroll_rows[state.active_category];
+                let hit_idx = if cw_deck {
+                    continue_watching_row_at(grid_area, mouse.column, mouse.row, scroll, videos.len())
                 } else {
-                    let card_grid = effective_grid_area(grid_area, active_cat);
-                    let cur = state.category_cursors[state.active_category];
-                    grid_card_index_at_for_size(
-                        card_grid,
-                        mouse.column,
-                        mouse.row,
-                        cur,
-                        videos.len(),
-                        state.config.grid_card_size,
-                    )
+                    state
+                        .home_card_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| {
+                            r.width > 0
+                                && r.height > 0
+                                && mouse.column >= r.x
+                                && mouse.column < r.x + r.width
+                                && mouse.row >= r.y
+                                && mouse.row < r.y + r.height
+                        })
+                        .map(|(_, idx)| *idx)
+                        .or_else(|| {
+                            let card_grid = effective_grid_area(grid_area, active_cat);
+                            grid_card_index_at_for_size(
+                                card_grid,
+                                mouse.column,
+                                mouse.row,
+                                scroll,
+                                videos.len(),
+                                state.config.grid_card_size,
+                            )
+                        })
                 };
                 if let Some(idx) = hit_idx {
                     if let Some(v) = videos.get(idx).cloned() {
@@ -10491,6 +10784,37 @@ async fn handle_key_event(
                     state.context_menu = None;
                     state.kitty_flush_needed = true;
                     execute_context_menu_action(act, vid, state, pool, tx, client).await;
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
+    // 0b. Active Music/Karaoke Right-Click Context Menu captures keyboard first
+    if let Some(menu) = state.music_context_menu.clone() {
+        let count = menu.hitboxes.len().max(1);
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.music_context_menu = None;
+                state.kitty_flush_needed = true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(ref mut m) = state.music_context_menu {
+                    m.cursor = if m.cursor == 0 { count - 1 } else { m.cursor - 1 };
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(ref mut m) = state.music_context_menu {
+                    m.cursor = (m.cursor + 1) % count;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some((_, act)) = menu.hitboxes.get(menu.cursor).copied() {
+                    let target = menu.target.clone();
+                    state.music_context_menu = None;
+                    state.kitty_flush_needed = true;
+                    execute_music_context_action(act, target, state, pool, tx, client).await;
                 }
             }
             _ => {}

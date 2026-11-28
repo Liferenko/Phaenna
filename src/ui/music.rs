@@ -893,10 +893,13 @@ fn render_cover_shelves_grid(
                 .hitboxes
                 .push((card_rect, MusicHit::SelectItem(*s_idx)));
 
+            let is_hovered = state.music.hovered_index == Some(*s_idx);
             let border_col = if is_playing {
                 spotify_green
             } else if is_sel {
                 theme.primary
+            } else if is_hovered {
+                theme.secondary
             } else {
                 theme.border_idle
             };

@@ -264,6 +264,42 @@ pub struct VideoContextMenuState {
     pub hitboxes: Vec<(Rect, ContextMenuAction)>,
 }
 
+#[derive(Debug, Clone)]
+pub enum MusicContextTarget {
+    ShelfItem(usize, YtmShelfItem),
+    UpNextTrack(usize, YtmTrack),
+    KaraokeTrack(usize, KaraokePlaylistEntry),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum MusicContextAction {
+    PlayNow,
+    PlayNext,
+    StartRadio,
+    AddToKaraoke,
+    SendAllToKaraoke,
+    ToggleLike,
+    OpenAlbum,
+    OpenArtist,
+    OpenItem,
+    RemoveFromUpNext,
+    SingNow,
+    KaraokeMoveUp,
+    KaraokeMoveDown,
+    RemoveFromKaraoke,
+}
+
+#[derive(Debug, Clone)]
+pub struct MusicContextMenuState {
+    pub target: MusicContextTarget,
+    pub anchor_x: u16,
+    pub anchor_y: u16,
+    pub cursor: usize,
+    pub rect: Rect,
+    pub hitboxes: Vec<(Rect, MusicContextAction)>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpHit {
     SelectCategory(HelpCategory),
@@ -906,6 +942,7 @@ pub struct YtmMusicState {
     pub last_click: Option<(usize, Instant)>,
     pub sidebar_last_click: Option<(usize, Instant)>,
     pub hitboxes: Vec<(Rect, MusicHit)>,
+    pub hovered_index: Option<usize>,
     pub progress_bar_rect: Rect,
 }
 
@@ -965,6 +1002,7 @@ impl Default for YtmMusicState {
             last_click: None,
             sidebar_last_click: None,
             hitboxes: Vec::new(),
+            hovered_index: None,
             progress_bar_rect: Rect::default(),
         }
     }
@@ -1418,6 +1456,9 @@ pub struct AppState {
     pub dismissed_video_ids: HashSet<String>,
     pub muted_channel_keys: HashSet<String>,
     pub context_menu: Option<VideoContextMenuState>,
+    pub music_context_menu: Option<MusicContextMenuState>,
+    pub home_card_hitboxes: Vec<(Rect, usize)>,
+    pub home_hovered_index: Option<usize>,
     pub channel_subscribe_hitbox: Option<Rect>,
     pub channel_list_rect: Rect,
     pub channel_list_scroll: usize,
@@ -1648,6 +1689,9 @@ impl AppState {
             dismissed_video_ids: HashSet::new(),
             muted_channel_keys: HashSet::new(),
             context_menu: None,
+            music_context_menu: None,
+            home_card_hitboxes: Vec::new(),
+            home_hovered_index: None,
             channel_subscribe_hitbox: None,
             channel_list_rect: Rect::default(),
             channel_list_scroll: 0,
@@ -1774,8 +1818,26 @@ impl AppState {
     }
 
     pub fn open_video_context_menu(&mut self, video: VideoItem, anchor_x: u16, anchor_y: u16) {
+        self.music_context_menu = None;
         self.context_menu = Some(VideoContextMenuState {
             video,
+            anchor_x,
+            anchor_y,
+            cursor: 0,
+            rect: Rect::default(),
+            hitboxes: Vec::new(),
+        });
+    }
+
+    pub fn open_music_context_menu(
+        &mut self,
+        target: MusicContextTarget,
+        anchor_x: u16,
+        anchor_y: u16,
+    ) {
+        self.context_menu = None;
+        self.music_context_menu = Some(MusicContextMenuState {
+            target,
             anchor_x,
             anchor_y,
             cursor: 0,

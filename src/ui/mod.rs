@@ -61,6 +61,8 @@ pub fn render_app(frame: &mut Frame, state: &mut AppState) {
 
     if state.context_menu.is_some() {
         help::render_video_context_menu(frame, state);
+    } else if state.music_context_menu.is_some() {
+        help::render_music_context_menu(frame, state);
     }
 
     if let Some((ref msg, _)) = state.toast {

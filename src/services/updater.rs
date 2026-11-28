@@ -87,10 +87,9 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] Subscribe & Unsubscribe Button: Subscribe or unsubscribe directly from any Channel page or Video Detail view (colored text when subscribed, grey when unsubscribed), synced to your YouTube account and SQLite.",
-    "[NEW] Right-Click Context Menu: Right-click any video card or channel upload (everywhere except YouTube Music) to Play, Open Details, Queue, Save to Watch Later, Open Channel, Subscribe, Remove video, or Don't recommend channel.",
-    "[NEW] Not Interested & Don't Recommend Channel: Instantly hide individual videos or mute entire channels across Home, Shorts, Subscriptions, History, Search, and Channel feeds—persisted across refreshes and restarts.",
-    "[IMPROVED] Cleaner Channel Screen: Removed the leftover bottom keybind bar and solid NEW badge box on Channel Uploads to match the transparent Ink & Frame design.",
+    "[NEW] YouTube Music & Karaoke Right-Click Menu: Right-click any song, album, Up Next track, or Karaoke song to Play Now, Play Next, Start Radio, Add to Karaoke, Like/Unlike, Open Album/Artist, or Remove from Queue/Karaoke.",
+    "[NEW] Live Hover Recognition Frames: Hovering your mouse over any Home video card or YouTube Music cover card now highlights it with a crisp transparent rounded frame before you even click.",
+    "[FIXED] Pixel-Exact Right-Click Targeting: Fixed the bug where right-clicking a thumbnail selected a different random card when scrolled or when another card was selected—hover, left-click, and right-click now all use exact rendered card hitboxes.",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

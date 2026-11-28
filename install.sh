@@ -106,7 +106,7 @@ install_macos() {
   fi
 
   log "Installing media stack (mpv, yt-dlp, deno, ffmpeg, git)..."
-  brew install mpv yt-dlp deno ffmpeg git
+  brew install mpv yt-dlp deno ffmpeg git || true
 
   if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
     log "Installing Ghostty GPU terminal..."
@@ -174,31 +174,33 @@ install_fedora() {
       "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fver}.noarch.rpm" \
       "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fver}.noarch.rpm" || true
   fi
-  local pkgs=(mpv yt-dlp ffmpeg git curl unzip)
+  sudo dnf install -y mpv yt-dlp ffmpeg git curl unzip
   if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
-    pkgs+=(ghostty)
+    sudo dnf install -y ghostty 2>/dev/null || \
+      warn "Ghostty is not in your default Fedora repo — install it from https://ghostty.org/docs/install/binary (or run with --terminal kitty)."
   elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
-    pkgs+=(kitty)
+    sudo dnf install -y kitty || warn "Could not install Kitty via dnf."
   elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
-    pkgs+=(kitty)
+    sudo dnf install -y kitty || true
   fi
-  has_chromium_browser || pkgs+=(chromium)
-  sudo dnf install -y "${pkgs[@]}" || sudo dnf install -y mpv yt-dlp ffmpeg git curl unzip
+  has_chromium_browser || sudo dnf install -y chromium || \
+    warn "Install Chrome/Chromium/Brave manually if you plan to use [L] Sign-In."
   ensure_deno_fallback
 }
 
 install_opensuse() {
   log "Detected openSUSE Linux (zypper)..."
-  local pkgs=(mpv yt-dlp ffmpeg git curl unzip)
+  sudo zypper --non-interactive install mpv yt-dlp ffmpeg git curl unzip
   if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
-    pkgs+=(ghostty)
+    sudo zypper --non-interactive install ghostty 2>/dev/null || \
+      warn "Ghostty is not in your default openSUSE repo — install it from https://ghostty.org/docs/install/binary (or run with --terminal kitty)."
   elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
-    pkgs+=(kitty)
+    sudo zypper --non-interactive install kitty || warn "Could not install Kitty via zypper."
   elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
-    pkgs+=(kitty)
+    sudo zypper --non-interactive install kitty || true
   fi
-  has_chromium_browser || pkgs+=(chromium)
-  sudo zypper --non-interactive install "${pkgs[@]}" || sudo zypper --non-interactive install mpv yt-dlp ffmpeg git curl unzip
+  has_chromium_browser || sudo zypper --non-interactive install chromium || \
+    warn "Install Chrome/Chromium/Brave manually if you plan to use [L] Sign-In."
   ensure_deno_fallback
 }
 
@@ -218,17 +220,41 @@ install_nix() {
 
 install_alpine() {
   log "Detected Alpine Linux (apk)..."
-  local pkgs=(mpv yt-dlp ffmpeg git curl unzip)
+  sudo apk add --no-cache mpv yt-dlp ffmpeg git curl unzip
   if [ "$TERMINAL_CHOICE" = "ghostty" ]; then
-    pkgs+=(ghostty)
+    sudo apk add --no-cache ghostty 2>/dev/null || \
+      warn "Ghostty is not in your default Alpine repo — install it manually or run with --terminal kitty."
   elif [ "$TERMINAL_CHOICE" = "kitty" ]; then
-    pkgs+=(kitty)
+    sudo apk add --no-cache kitty || warn "Could not install Kitty via apk."
   elif [ "$TERMINAL_CHOICE" = "auto" ] && ! has_gpu_terminal; then
-    pkgs+=(kitty)
+    sudo apk add --no-cache kitty || true
   fi
-  has_chromium_browser || pkgs+=(chromium)
-  sudo apk add --no-cache "${pkgs[@]}"
+  has_chromium_browser || sudo apk add --no-cache chromium || true
   ensure_deno_fallback
+}
+
+ensure_bin_dir_in_shell_rc() {
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) return 0 ;;
+  esac
+  local rc_line="export PATH=\"$BIN_DIR:\$PATH\""
+  local rc_file
+  for rc_file in "$HOME/.zshrc" "$HOME/.bashrc"; do
+    if [ -f "$rc_file" ]; then
+      if ! grep -Fq "$BIN_DIR" "$rc_file" 2>/dev/null; then
+        printf '\n# Added by Phaenna installer\n%s\n' "$rc_line" >> "$rc_file"
+      fi
+    fi
+  done
+  if [ "$(uname -s)" = "Darwin" ] && [ ! -f "$HOME/.zshrc" ]; then
+    printf '# Added by Phaenna installer\n%s\n' "$rc_line" >> "$HOME/.zshrc"
+  fi
+  if [ -d "$HOME/.config/fish" ]; then
+    local fish_cfg="$HOME/.config/fish/config.fish"
+    if ! grep -Fq "$BIN_DIR" "$fish_cfg" 2>/dev/null; then
+      printf '\n# Added by Phaenna installer\nfish_add_path "%s"\n' "$BIN_DIR" >> "$fish_cfg"
+    fi
+  fi
 }
 
 install_build_deps_for_source() {
@@ -384,6 +410,8 @@ main() {
     install_from_source "$os_name"
   fi
 
+  ensure_bin_dir_in_shell_rc
+
   log "Verifying installation with phaenna doctor..."
   "$BIN_DIR/phaenna" doctor || true
 
@@ -391,11 +419,8 @@ main() {
 
 Installation complete!
 Binary installed at: $BIN_DIR/phaenna
-Recommended launch: open Kitty (or WezTerm/Ghostty) and run:
+Recommended launch: open Ghostty, Kitty, or WezTerm and run:
   phaenna
-
-Make sure $BIN_DIR is in your PATH:
-  export PATH="$BIN_DIR:\$PATH"
 EOF
 }
 

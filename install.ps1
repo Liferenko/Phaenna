@@ -161,4 +161,4 @@ if (Test-Path $InstalledExe) {
     phaenna doctor
 }
 
-Write-Host "`nInstallation complete! Open WezTerm or Windows Terminal and run: phaenna" -ForegroundColor Green
+Write-Host "`nInstallation complete! Open WezTerm, Rio, or Windows Terminal and run: phaenna" -ForegroundColor Green

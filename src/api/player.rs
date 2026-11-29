@@ -2789,7 +2789,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             if use_live_pipeline && opts.live_from_start {
                 flags.push("ytdl-raw-options-append=live-from-start=".to_string());
             }
-            if opts.subtitles_enabled && !opts.audio_headless {
+            if !opts.audio_headless {
                 flags.push("ytdl-raw-options-append=write-sub=".to_string());
                 flags.push("ytdl-raw-options-append=sub-langs=all".to_string());
             }
@@ -2833,14 +2833,19 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
         }
     }
 
-    if opts.subtitles_enabled {
+    if !opts.audio_headless {
         let lang = opts
             .sub_lang
             .as_deref()
+            .filter(|s| !s.trim().is_empty())
             .map(crate::api::subtitles::subtitle_slang_arg)
             .unwrap_or_else(|| "en,eng,en-US,en-GB,en-orig".to_string());
         flags.push(format!("slang={}", lang));
         flags.push("sub-auto=fuzzy".to_string());
+        flags.push(format!(
+            "sub-visibility={}",
+            if opts.subtitles_enabled { "yes" } else { "no" }
+        ));
         if let Some(sub_url) = opts.sub_url.as_deref() {
             flags.push(format!("sub-file={}", sub_url));
         }

@@ -2266,7 +2266,7 @@ pub struct Config {
     pub quality: Quality,
     #[serde(default)]
     pub player: Player,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub subtitles_enabled: bool,
     #[serde(default = "default_sub_lang")]
     pub default_sub_lang: String,
@@ -2357,7 +2357,7 @@ impl Default for Config {
         Self {
             quality: Quality::default(),
             player: Player::default(),
-            subtitles_enabled: true,
+            subtitles_enabled: false,
             default_sub_lang: default_sub_lang(),
             dub_preference: DubPreference::default(),
             dub_lang: default_dub_lang(),

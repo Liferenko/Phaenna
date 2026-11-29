@@ -2058,7 +2058,6 @@ async fn handle_app_message(
                     let key = format!("file::{}", file.lang.to_ascii_lowercase());
                     state.live_playback.loaded_sub_keys.insert(key);
                     state.live_playback.sub_visible = true;
-                    state.config.subtitles_enabled = true;
                     state.send_player_cmd(PlayerCommand::AddSubtitleTrack {
                         url: file.path,
                         title: file.title.clone(),
@@ -2524,6 +2523,9 @@ async fn handle_app_message(
                 state.apply_live_ipc_event(event);
                 if matches!(ev_copy, LiveIpcEvent::PausedForCache(true)) {
                     maybe_trigger_auto_abr_downshift(state);
+                }
+                if matches!(ev_copy, LiveIpcEvent::SubVisible(true)) {
+                    ensure_preferred_subtitle_ready_on_show(state, tx, client);
                 }
                 if matches!(ev_copy, LiveIpcEvent::Tracks { .. })
                     && state.config.dub_preference == crate::config::DubPreference::OriginalOnly
@@ -7976,6 +7978,55 @@ fn spawn_on_demand_subtitle_load(
     });
 }
 
+fn ensure_preferred_subtitle_ready_on_show(
+    state: &mut AppState,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    if !state.has_live_ipc()
+        || state.live_playback.is_local_file
+        || state.live_playback.is_live_stream
+    {
+        return;
+    }
+    let cfg_lang = state.config.default_sub_lang.trim();
+    let target_raw = if cfg_lang.is_empty() { "en" } else { cfg_lang };
+    let norm = crate::api::translate::normalize_target_lang(target_raw);
+
+    if let Some(sid) = find_live_mpv_sub_track_for_lang(state, &norm) {
+        if state.live_playback.active_sid != Some(sid) {
+            state.live_playback.active_sid = Some(sid);
+            state.send_player_cmd(PlayerCommand::SetSubTrack(sid));
+        }
+        return;
+    }
+
+    if state.live_playback.sub_loading_lang.is_some() {
+        return;
+    }
+    if let Some(vid) = state.active_playback_video_id.clone() {
+        let tracks = if !state.live_playback.available_yt_subtitles.is_empty() {
+            state.live_playback.available_yt_subtitles.clone()
+        } else if state
+            .detail_video
+            .as_ref()
+            .is_some_and(|v| v.id == vid)
+            && !state.detail_subtitles.is_empty()
+        {
+            state.detail_subtitles.clone()
+        } else {
+            let clean = vid.trim_start_matches("RD");
+            state
+                .stream_ladder_cache
+                .get(&vid)
+                .or_else(|| state.stream_ladder_cache.get(clean))
+                .map(|l| l.subtitles.clone())
+                .unwrap_or_default()
+        };
+        spawn_on_demand_subtitle_load(vid, tracks, norm, state, tx, client);
+    }
+}
+
 fn select_subtitle_language_live(
     lang: &str,
     state: &mut AppState,
@@ -7985,7 +8036,6 @@ fn select_subtitle_language_live(
     let norm = crate::api::translate::normalize_target_lang(lang);
     let label = crate::api::subtitles::subtitle_language_name(&norm);
     state.config.default_sub_lang = norm.clone();
-    state.config.subtitles_enabled = true;
     let _ = state.config.save();
 
     if state.has_live_ipc() {
@@ -8423,6 +8473,9 @@ async fn apply_play_options_hit(
                 state.live_playback.sub_visible = !state.live_playback.sub_visible;
                 state.config.subtitles_enabled = state.live_playback.sub_visible;
                 state.send_player_cmd(PlayerCommand::SetSubVisible(state.live_playback.sub_visible));
+                if state.live_playback.sub_visible {
+                    ensure_preferred_subtitle_ready_on_show(state, tx, client);
+                }
             } else {
                 state.config.subtitles_enabled = !state.config.subtitles_enabled;
             }
@@ -12735,14 +12788,16 @@ async fn handle_overlay_key(
             KeyCode::Char('c') => {
                 if state.has_live_ipc() {
                     state.live_playback.sub_visible = !state.live_playback.sub_visible;
-                    state.config.subtitles_enabled = state.live_playback.sub_visible;
                     state.send_player_cmd(PlayerCommand::SetSubVisible(
                         state.live_playback.sub_visible,
                     ));
+                    if state.live_playback.sub_visible {
+                        ensure_preferred_subtitle_ready_on_show(state, tx, client);
+                    }
                 } else {
                     state.config.subtitles_enabled = !state.config.subtitles_enabled;
+                    let _ = state.config.save();
                 }
-                let _ = state.config.save();
             }
             KeyCode::Char('y') => {
                 state.config.subtitle_style.cycle_preset();

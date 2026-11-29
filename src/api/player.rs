@@ -79,12 +79,25 @@ pub fn terminate_owned_player_processes() {
     for (pid, sock_opt) in entries {
         #[cfg(unix)]
         {
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
+            // Negative PID targets the whole process group (mpv is spawned
+            // as a group leader), reaping yt-dlp/deno children too. Fall
+            // back to the bare PID for players not leading a group.
+            let group_killed = std::process::Command::new("kill")
+                .args(["-TERM", &format!("-{pid}")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !group_killed {
+                let _ = std::process::Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
             if let Some(sock) = sock_opt {
                 let _ = std::fs::remove_file(sock);
             }
@@ -2926,11 +2939,16 @@ pub fn spawn_player(opts: &PlayOptions) -> Result<Option<Child>> {
         )
     })?;
     let args = build_mpv_args(opts);
-    let child = Command::new(bin)
-        .args(&args)
+    let mut cmd = Command::new(bin);
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Own process group on Unix so terminate can reap the whole tree
+    // (mpv + its yt-dlp/deno children), mirroring Windows `taskkill /T`.
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let child = cmd
         .spawn()
         .map_err(|e| AppError::Player(format!("Failed to launch mpv: {}", e)))?;
     Ok(Some(child))

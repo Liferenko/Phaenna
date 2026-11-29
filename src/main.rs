@@ -7840,14 +7840,33 @@ fn attach_subtitles_to_mpv(
     let preferred_code = preferred_idx_override
         .and_then(|i| tracks.get(i))
         .map(|t| t.code.clone())
-        .unwrap_or_else(|| state.config.default_sub_lang.clone());
+        .unwrap_or_else(|| {
+            let cfg_lang = state.config.default_sub_lang.trim();
+            if cfg_lang.is_empty() {
+                "en".to_string()
+            } else {
+                cfg_lang.to_string()
+            }
+        });
     let pref_norm = crate::api::translate::normalize_target_lang(&preferred_code).to_ascii_lowercase();
     let should_select = state.config.subtitles_enabled;
     let mut added = 0usize;
     let mut preferred_matched_native = false;
 
     // Only attach creator-uploaded manual tracks eagerly (no `&tlang=` rate-limit burst!).
-    for track in tracks.iter().filter(|t| !t.is_auto) {
+    // Attach the preferred language (English by default) FIRST so mpv never auto-selects
+    // an earlier alphabetical track (such as `ar`) before the preferred track is added.
+    let mut manual_tracks: Vec<&crate::api::subtitles::SubtitleTrack> =
+        tracks.iter().filter(|t| !t.is_auto).collect();
+    manual_tracks.sort_by_key(|t| {
+        let code_low = t.code.to_ascii_lowercase();
+        let is_pref = code_low == pref_norm
+            || code_low.starts_with(&format!("{pref_norm}-"))
+            || crate::api::subtitles::normalize_sub_lang_code(&code_low)
+                .eq_ignore_ascii_case(crate::api::subtitles::normalize_sub_lang_code(&pref_norm));
+        !is_pref
+    });
+    for track in manual_tracks {
         let Some(url) = track.url.as_deref() else {
             continue;
         };

@@ -87,9 +87,9 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[FIXED] Process Storm & Memory Stability (Huge thanks to @phamTuan207!): Bounded concurrent yt-dlp/deno extractions with timeouts and automatic cleanup, reaped full mpv process trees on Unix, and added an instant-EOF circuit breaker so failing music tracks never loop endlessly.",
-    "[NEW] Any-Language YouTube Subtitles (90+ Languages): Select any subtitle language—like Arabic, Turkish, Japanese, or Indonesian—on any video with automatic client-side VTT translation and local caching whenever YouTube rate-limits (HTTP 429) auto-translated tracks.",
-    "[NEW] Searchable Subtitle Language Dropdown: Replaced the 6 static language pills in Playback Studio ([5] Ad-Block & Subs) with a space-saving searchable dropdown (click or press '/') featuring live filtering, [Native] track pinning, and full keyboard/mouse navigation.",
+    "[NEW] Subtitles in 90+ Languages with Searchable Dropdown: Watch any YouTube video in your preferred language using the new searchable language picker in Ad-Block & Subs (click or press '/'), with English set as the default and automatic local VTT translation whenever YouTube rate-limits auto-captions.",
+    "[FIXED] High CPU & Memory Usage During Long Sessions: Capped concurrent background yt-dlp/deno extractions with timeouts, properly cleaned up mpv child process trees on Unix, and stopped failing music tracks from looping endlessly.",
+    "[IMPROVED] Special Thanks to @phamTuan207: Huge appreciation to @phamTuan207 for reporting the yt-dlp process pile-up issue, pinpointing the root causes, and contributing the fix!",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).
@@ -108,9 +108,14 @@ pub fn short_version() -> String {
 }
 
 /// Return plain-English release highlights for the currently running Phaenna build.
-/// Automatically derives fresh notes from the latest baked git commits so every push/build
-/// displays up-to-date changes instead of repeating stale hardcoded text.
+/// Prefers curated `BUILTIN_CURRENT_RELEASE_NOTES` when present, falling back to baked git commits.
 pub fn default_current_release_notes() -> Vec<String> {
+    if !BUILTIN_CURRENT_RELEASE_NOTES.is_empty() {
+        return BUILTIN_CURRENT_RELEASE_NOTES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
     let baked = option_env!("PHAENNA_RECENT_COMMITS").unwrap_or("");
     if !baked.trim().is_empty() {
         let raw_lines = baked
@@ -125,10 +130,7 @@ pub fn default_current_release_notes() -> Vec<String> {
             return parsed;
         }
     }
-    BUILTIN_CURRENT_RELEASE_NOTES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    Vec::new()
 }
 
 /// Return a readable display label for the currently running binary version (e.g. `v1.1 (abc1234)`).

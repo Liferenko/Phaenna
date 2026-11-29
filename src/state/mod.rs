@@ -938,6 +938,7 @@ pub struct YtmMusicState {
     pub video_mode: bool,
     pub right_drawer_open: bool,
     pub active_audio_session_id: Option<u64>,
+    pub consecutive_instant_eofs: u32,
     pub liked_ids: HashSet<String>,
     pub right_tab: YtmRightPaneTab,
     pub queue_cursor: usize,
@@ -998,6 +999,7 @@ impl Default for YtmMusicState {
             video_mode: false,
             right_drawer_open: true,
             active_audio_session_id: None,
+            consecutive_instant_eofs: 0,
             liked_ids: HashSet::new(),
             right_tab: YtmRightPaneTab::UpNext,
             queue_cursor: 0,
@@ -1169,6 +1171,23 @@ impl YtmMusicState {
         } else {
             None
         }
+    }
+
+    /// Guard against instant-EOF auto-advance loops: a track that ends
+    /// after less than 3s of playback counts as a failed start. Returns
+    /// `false` (stop advancing) after 3 consecutive failed starts,
+    /// resetting the counter so a later manual play starts fresh.
+    pub fn note_track_eof(&mut self, played_secs: f64) -> bool {
+        if played_secs >= 3.0 {
+            self.consecutive_instant_eofs = 0;
+            return true;
+        }
+        self.consecutive_instant_eofs += 1;
+        if self.consecutive_instant_eofs >= 3 {
+            self.consecutive_instant_eofs = 0;
+            return false;
+        }
+        true
     }
 
     /// Compute previous track index honoring Repeat mode.
@@ -4389,5 +4408,24 @@ mod tests {
         assert!(st.is_thumb_failed("bad12345678"));
         st.retry_failed_thumbs();
         assert!(!st.is_thumb_failed("bad12345678"));
+    }
+
+    #[test]
+    fn test_note_track_eof_stops_after_consecutive_instant_eofs() {
+        let mut music = YtmMusicState::default();
+
+        // Normal-length tracks always advance and reset the counter.
+        assert!(music.note_track_eof(180.0));
+        assert!(music.note_track_eof(0.0));
+        assert!(music.note_track_eof(1.5));
+        assert!(music.note_track_eof(200.0));
+        assert_eq!(music.consecutive_instant_eofs, 0);
+
+        // Three failed starts in a row stop auto-advance and reset.
+        assert!(music.note_track_eof(0.0));
+        assert!(music.note_track_eof(2.9));
+        assert!(!music.note_track_eof(0.0));
+        assert_eq!(music.consecutive_instant_eofs, 0);
+        assert!(music.note_track_eof(0.0));
     }
 }

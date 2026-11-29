@@ -3059,6 +3059,8 @@ async fn handle_app_message(
         {
             if state.music.karaoke.session_active {
                 karaoke_ops::advance_karaoke_on_eof(state, pool, tx, client).await;
+            } else if !state.music.note_track_eof(state.active_playback_pos) {
+                state.show_toast("✕ Stopped: tracks are failing to play");
             } else if let Some(next_idx) = state.music.next_queue_index(false) {
                 play_music_track_at(next_idx, None, false, state, pool, tx, client).await;
             } else {

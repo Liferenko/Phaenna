@@ -15,6 +15,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::Semaphore;
+
+/// Process-wide cap on concurrent `yt-dlp` extractions.
+///
+/// Every extraction spawns a `yt-dlp` process plus a short-lived `deno`
+/// JS-challenge solver. Background callers (stream-ladder resolve on play,
+/// details fetch on detail open) are fire-and-forget, so without a bound
+/// they can pile up faster than they finish and starve the machine.
+/// Three concurrent extractions keep feeds/details responsive without
+/// letting the pile-up feedback loop start.
+static YTDLP_SEM: Semaphore = Semaphore::const_new(3);
 
 fn parse_ytdlp_json_line(line: &str) -> Option<VideoItem> {
     let val: Value = serde_json::from_str(line).ok()?;
@@ -121,6 +132,9 @@ pub async fn fetch_feed_range(
     start: usize,
     end: usize,
 ) -> Vec<VideoItem> {
+    let Ok(_permit) = YTDLP_SEM.acquire().await else {
+        return Vec::new();
+    };
     let mut cmd = Command::new(ytdlp_bin());
     apply_cookies(&mut cmd, cookies_path);
     cmd.args([
@@ -135,6 +149,7 @@ pub async fn fetch_feed_range(
         &end.to_string(),
         feed_url,
     ])
+    .kill_on_drop(true)
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
 
@@ -154,6 +169,16 @@ pub async fn fetch_feed_range_stream(
     tx: Sender<AppMessage>,
 ) {
     let total = end.saturating_sub(start) + 1;
+    let Ok(_permit) = YTDLP_SEM.acquire().await else {
+        let _ = tx
+            .send(AppMessage::MoreFeedLoaded {
+                feed_key,
+                items: Vec::new(),
+                continuation: None,
+            })
+            .await;
+        return;
+    };
     let mut cmd = Command::new(ytdlp_bin());
     apply_cookies(&mut cmd, cookies_path);
     cmd.args([
@@ -168,6 +193,7 @@ pub async fn fetch_feed_range_stream(
         &end.to_string(),
         &feed_url,
     ])
+    .kill_on_drop(true)
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
 
@@ -220,6 +246,9 @@ pub async fn search_youtube(
     if trimmed.is_empty() {
         return Vec::new();
     }
+    let Ok(_permit) = YTDLP_SEM.acquire().await else {
+        return Vec::new();
+    };
     let mut cmd = Command::new(ytdlp_bin());
     apply_cookies(&mut cmd, cookies_path);
     cmd.args([
@@ -230,6 +259,7 @@ pub async fn search_youtube(
         "-j",
         &format!("ytsearch{}:{}", limit, trimmed),
     ])
+    .kill_on_drop(true)
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
 
@@ -773,12 +803,16 @@ async fn run_ytdlp_details_json(
     url: &str,
     force_ipv4: bool,
 ) -> Option<Value> {
+    let Ok(_permit) = YTDLP_SEM.acquire().await else {
+        return None;
+    };
     let mut cmd = Command::new(ytdlp_bin());
     apply_cookies(&mut cmd, cookies_path);
     if force_ipv4 {
         cmd.arg("--force-ipv4");
     }
     cmd.args(["-J", "--no-playlist", "--skip-download", url])
+        .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 

@@ -2776,6 +2776,10 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             if use_live_pipeline && opts.live_from_start {
                 flags.push("ytdl-raw-options-append=live-from-start=".to_string());
             }
+            if opts.subtitles_enabled && !opts.audio_headless {
+                flags.push("ytdl-raw-options-append=write-sub=".to_string());
+                flags.push("ytdl-raw-options-append=sub-langs=all".to_string());
+            }
             if let Some(ref cpath) = opts.cookies_path {
                 if cpath.exists() {
                     flags.push(format!(
@@ -2824,12 +2828,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             .unwrap_or_else(|| "en,eng,en-US,en-GB,en-orig".to_string());
         flags.push(format!("slang={}", lang));
         flags.push("sub-auto=fuzzy".to_string());
-        let effective_sub_url = opts.sub_url.as_deref().or_else(|| {
-            opts.direct_stream
-                .as_ref()
-                .and_then(|d| d.sub_url.as_deref())
-        });
-        if let Some(sub_url) = effective_sub_url {
+        if let Some(sub_url) = opts.sub_url.as_deref() {
             flags.push(format!("sub-file={}", sub_url));
         }
         for flag in opts.sub_style.to_mpv_flags() {
@@ -3174,6 +3173,12 @@ mod tests {
         assert!(m_args.iter().any(|a| a == "--start=18.0"));
         assert!(m_args.iter().any(|a| a == "--alang=ar"));
         assert!(m_args.iter().any(|a| a == "--slang=en,eng,en-US,en-GB,en-orig"));
+        assert!(m_args
+            .iter()
+            .any(|a| a == "--ytdl-raw-options-append=write-sub="));
+        assert!(m_args
+            .iter()
+            .any(|a| a == "--ytdl-raw-options-append=sub-langs=all"));
         assert!(m_args.last().unwrap().ends_with("v=dQw4w9WgXcQ"));
     }
 

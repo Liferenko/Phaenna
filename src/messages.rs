@@ -81,6 +81,11 @@ pub enum AppMessage {
         video_id: String,
         ladder: ResolvedStreamLadder,
     },
+    LiveSubtitlesLoaded {
+        video_id: String,
+        subtitles: Vec<SubtitleTrack>,
+        is_reload: bool,
+    },
 
     // Community Enrichment
     SponsorSegmentsLoaded {

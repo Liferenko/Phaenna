@@ -302,6 +302,7 @@ mod tests {
                     user_agent: None,
                 }],
                 preferred_sub_url: None,
+                subtitles: Vec::new(),
             },
         );
         for i in 0..20 {

@@ -33,7 +33,7 @@ use crate::api::sponsorblock::{
 };
 use crate::api::ytdlp::{
     fetch_channel_videos, fetch_feed_range, fetch_feed_range_stream,
-    fetch_video_details_with_ladder, resolve_stream_ladder, search_youtube,
+    fetch_video_details_with_ladder, fetch_video_subtitles, resolve_stream_ladder, search_youtube,
 };
 use crate::api::ytmusic::{
     fetch_lrclib_synced_lyrics, fetch_ytm_browse, fetch_ytm_home, fetch_ytm_lyrics,
@@ -1979,8 +1979,72 @@ async fn handle_app_message(
         }
         AppMessage::StreamLadderResolved { video_id, ladder } => {
             let clean = video_id.trim_start_matches("RD").to_string();
-            state.stream_ladder_cache.insert(video_id, ladder.clone());
+            let subs = ladder.subtitles.clone();
+            state.stream_ladder_cache.insert(video_id.clone(), ladder.clone());
             state.stream_ladder_cache.insert(clean, ladder);
+            if state.has_live_ipc()
+                && !state.live_playback.is_local_file
+                && !subs.is_empty()
+                && state.active_playback_video_id.as_deref() == Some(video_id.as_str())
+            {
+                let added = attach_subtitles_to_mpv(state, &subs, None);
+                if added > 0 {
+                    state.log_studio_event("SUBS", format!("Attached {added} subtitle track(s)"));
+                }
+            }
+        }
+        AppMessage::LiveSubtitlesLoaded {
+            video_id,
+            subtitles,
+            is_reload,
+        } => {
+            let clean = video_id.trim_start_matches("RD").to_string();
+            if !subtitles.is_empty() {
+                if let Some(lad) = state.stream_ladder_cache.get_mut(&video_id) {
+                    lad.subtitles = subtitles.clone();
+                }
+                if let Some(lad) = state.stream_ladder_cache.get_mut(&clean) {
+                    lad.subtitles = subtitles.clone();
+                }
+                if state
+                    .detail_video
+                    .as_ref()
+                    .is_some_and(|v| v.id == video_id)
+                {
+                    state.detail_subtitles = subtitles.clone();
+                    state.detail_selected_sub_idx =
+                        crate::api::subtitles::select_preferred_subtitle_index(
+                            &state.detail_subtitles,
+                            &state.config.default_sub_lang,
+                        );
+                }
+            }
+            if state.has_live_ipc()
+                && state.active_playback_video_id.as_deref() == Some(video_id.as_str())
+            {
+                if is_reload {
+                    state.live_playback.loaded_sub_keys.clear();
+                }
+                let added = attach_subtitles_to_mpv(state, &subtitles, None);
+                if is_reload {
+                    if added > 0 {
+                        state.log_studio_event(
+                            "SUBS",
+                            format!("Reloaded & attached {added} subtitle track(s)"),
+                        );
+                        state.show_toast(format!("Loaded {added} subtitle track(s)"));
+                    } else if !subtitles.is_empty() {
+                        state.show_toast(format!(
+                            "All {} subtitle track(s) already loaded",
+                            subtitles.len()
+                        ));
+                    } else {
+                        state.show_toast("No subtitle tracks found for this video");
+                    }
+                } else if added > 0 {
+                    state.log_studio_event("SUBS", format!("Attached {added} subtitle track(s)"));
+                }
+            }
         }
         AppMessage::SponsorSegmentsLoaded { video_id, segments } => {
             let rows = to_db_rows(&video_id, &segments);
@@ -2348,10 +2412,49 @@ async fn handle_app_message(
                             state.overlay_comments = state.detail_comments.clone();
                             state.overlay_comment_params =
                                 state.detail_create_comment_params.clone();
-                            state.overlay_comments_video_id = Some(vid);
+                            state.overlay_comments_video_id = Some(vid.clone());
                             push_overlay_comments_to_mpv(state, false);
                         } else {
-                            spawn_overlay_comments_fetch(vid, state, pool, tx, client);
+                            spawn_overlay_comments_fetch(vid.clone(), state, pool, tx, client);
+                        }
+
+                        if !state.live_playback.is_local_file && !state.live_playback.is_live_stream
+                        {
+                            let detail_match = state
+                                .detail_video
+                                .as_ref()
+                                .is_some_and(|v| v.id == vid)
+                                && !state.detail_subtitles.is_empty();
+                            if detail_match {
+                                let subs = state.detail_subtitles.clone();
+                                let pref_idx = Some(state.detail_selected_sub_idx);
+                                let added = attach_subtitles_to_mpv(state, &subs, pref_idx);
+                                if added > 0 {
+                                    state.log_studio_event(
+                                        "SUBS",
+                                        format!("Attached {added} subtitle track(s)"),
+                                    );
+                                }
+                            } else {
+                                let clean = vid.trim_start_matches("RD");
+                                let cached_subs = state
+                                    .stream_ladder_cache
+                                    .get(&vid)
+                                    .or_else(|| state.stream_ladder_cache.get(clean))
+                                    .map(|l| l.subtitles.clone())
+                                    .filter(|s| !s.is_empty());
+                                if let Some(subs) = cached_subs {
+                                    let added = attach_subtitles_to_mpv(state, &subs, None);
+                                    if added > 0 {
+                                        state.log_studio_event(
+                                            "SUBS",
+                                            format!("Attached {added} subtitle track(s)"),
+                                        );
+                                    }
+                                } else {
+                                    spawn_live_subtitles_fetch(vid, state, tx, false);
+                                }
+                            }
                         }
                     }
                 }
@@ -3748,19 +3851,10 @@ async fn start_nonblocking_playback_with_live_opts(
             .filter(|p| p.exists())
     };
 
-    let matches_detail_video = state
-        .detail_video
-        .as_ref()
-        .map(|v| v.id == video.id)
-        .unwrap_or(false);
-    let sub_url = if state.config.subtitles_enabled && matches_detail_video {
-        state
-            .detail_subtitles
-            .get(state.detail_selected_sub_idx)
-            .and_then(|s| s.url.clone())
-    } else {
-        None
-    };
+    // All available subtitle tracks are attached with language/title metadata via mpv IPC
+    // (or via yt-dlp `write-sub` + `sub-langs=all` on the ytdl fallback path) so multi-subtitle
+    // videos expose every language instead of a single unnamed `--sub-file` track.
+    let sub_url: Option<String> = None;
 
     let cookies_path = state.config.cookies_path().ok();
     if let Some(ref cpath) = cookies_path {
@@ -7643,6 +7737,92 @@ fn apply_live_subtitle_style(state: &AppState) {
     }
 }
 
+fn attach_subtitles_to_mpv(
+    state: &mut AppState,
+    tracks: &[crate::api::subtitles::SubtitleTrack],
+    preferred_idx_override: Option<usize>,
+) -> usize {
+    if !state.has_live_ipc() || tracks.is_empty() {
+        return 0;
+    }
+    let preferred_idx = preferred_idx_override
+        .filter(|&i| i < tracks.len())
+        .unwrap_or_else(|| {
+            crate::api::subtitles::select_preferred_subtitle_index(
+                tracks,
+                &state.config.default_sub_lang,
+            )
+        });
+    let should_select = state.config.subtitles_enabled && state.live_playback.active_sid.is_none();
+    let mut added = 0usize;
+
+    for (idx, track) in tracks.iter().enumerate() {
+        let Some(url) = track.url.as_deref() else {
+            continue;
+        };
+        if url.trim().is_empty() {
+            continue;
+        }
+        let code_low = track.code.to_ascii_lowercase();
+        let key = format!("{code_low}::{}", track.is_auto);
+        if state.live_playback.loaded_sub_keys.contains(&key) {
+            continue;
+        }
+        let already_in_mpv = state.live_playback.sub_tracks.iter().any(|existing| {
+            let ex_lang = existing
+                .lang
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ex_lang != code_low {
+                return false;
+            }
+            let ex_auto = existing
+                .title
+                .as_deref()
+                .map(|t| t.to_ascii_lowercase().contains("auto"))
+                .unwrap_or(false);
+            ex_auto == track.is_auto
+        });
+        if already_in_mpv {
+            state.live_playback.loaded_sub_keys.insert(key);
+            continue;
+        }
+        state.send_player_cmd(PlayerCommand::AddSubtitleTrack {
+            url: url.to_string(),
+            title: track.display_label(),
+            lang: track.code.clone(),
+            select: should_select && idx == preferred_idx,
+        });
+        state.live_playback.loaded_sub_keys.insert(key);
+        added += 1;
+    }
+
+    added
+}
+
+fn spawn_live_subtitles_fetch(
+    video_id: String,
+    state: &AppState,
+    tx: &mpsc::Sender<AppMessage>,
+    is_reload: bool,
+) {
+    let cookies_path = state.config.cookies_path().ok();
+    let force_ipv4 = state.config.force_ipv4;
+    let tx_sub = tx.clone();
+    tokio::spawn(async move {
+        let subtitles =
+            fetch_video_subtitles(cookies_path.as_deref(), &video_id, force_ipv4).await;
+        let _ = tx_sub
+            .send(AppMessage::LiveSubtitlesLoaded {
+                video_id,
+                subtitles,
+                is_reload,
+            })
+            .await;
+    });
+}
+
 fn apply_network_mode_exact(state: &mut AppState, next: crate::config::NetworkMode) {
     state.config.network_mode = next;
     let _ = state.config.save();
@@ -8042,18 +8222,40 @@ async fn apply_play_options_hit(
             state.config.default_sub_lang = lang.to_string();
             let _ = state.config.save();
             if state.has_live_ipc() {
-                if let Some(sid) = state
-                    .live_playback
-                    .sub_tracks
-                    .iter()
-                    .find(|t| {
-                        t.lang
-                            .as_deref()
-                            .map(|l| l.to_lowercase().starts_with(lang))
-                            .unwrap_or(false)
-                    })
-                    .map(|t| t.id)
-                {
+                let norm = crate::api::subtitles::normalize_sub_lang_code(lang).to_ascii_lowercase();
+                let mut best_sid = None;
+                for want_auto in [false, true] {
+                    if let Some(sid) = state
+                        .live_playback
+                        .sub_tracks
+                        .iter()
+                        .find(|t| {
+                            let is_auto = t
+                                .title
+                                .as_deref()
+                                .map(|s| s.to_ascii_lowercase().contains("auto"))
+                                .unwrap_or(false);
+                            if is_auto != want_auto {
+                                return false;
+                            }
+                            t.lang
+                                .as_deref()
+                                .map(|l| {
+                                    let low = l.to_ascii_lowercase();
+                                    low == norm
+                                        || low.starts_with(&format!("{norm}-"))
+                                        || crate::api::subtitles::normalize_sub_lang_code(&low)
+                                            .eq_ignore_ascii_case(&norm)
+                                })
+                                .unwrap_or(false)
+                        })
+                        .map(|t| t.id)
+                    {
+                        best_sid = Some(sid);
+                        break;
+                    }
+                }
+                if let Some(sid) = best_sid {
                     state.live_playback.active_sid = Some(sid);
                     state.live_playback.sub_visible = true;
                     state.send_player_cmd(PlayerCommand::SetSubTrack(sid));
@@ -8119,8 +8321,21 @@ async fn apply_play_options_hit(
         PlayOptionsHit::ReloadSubtitles => {
             if state.has_live_ipc() {
                 state.send_player_cmd(PlayerCommand::ReloadSubtitles);
-                state.log_studio_event("SUBS", "Re-applied & reloaded subtitle tracks");
-                state.show_toast("Reloading subtitle tracks...");
+                if !state.live_playback.is_local_file {
+                    if let Some(vid) = state.active_playback_video_id.clone() {
+                        spawn_live_subtitles_fetch(vid, state, tx, true);
+                        state.log_studio_event(
+                            "SUBS",
+                            "Fetching & reloading subtitle tracks from YouTube",
+                        );
+                        state.show_toast("Reloading subtitle tracks...");
+                    } else {
+                        state.show_toast("Reloading subtitle tracks...");
+                    }
+                } else {
+                    state.log_studio_event("SUBS", "Rescanned local external subtitle files");
+                    state.show_toast("Reloading local subtitle files...");
+                }
             } else {
                 state.show_toast("Launch playback first to reload live subtitle tracks");
             }

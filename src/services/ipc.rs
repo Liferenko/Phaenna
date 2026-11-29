@@ -226,6 +226,12 @@ pub enum PlayerCommand {
     SetAudioDelay(f64),
     SetAudioFilterChain(String),
     ApplySubtitleStyle(SubtitleStyleConfig),
+    AddSubtitleTrack {
+        url: String,
+        title: String,
+        lang: String,
+        select: bool,
+    },
     ReloadSubtitles,
     UpdateSkipSegments(Vec<SponsorSegment>),
     UndoLastSkip,
@@ -673,6 +679,15 @@ impl PlayerCommand {
                 cmds.push(json!({"command": ["loadfile", primary_url, "replace"]}).to_string());
                 cmds.push(json!({"command": ["show-text", osd_message, 3500]}).to_string());
                 cmds
+            }
+            Self::AddSubtitleTrack {
+                url,
+                title,
+                lang,
+                select,
+            } => {
+                let flags = if *select { "select" } else { "auto" };
+                vec![json!({"command": ["sub-add", url, flags, title, lang]}).to_string()]
             }
             Self::ReloadSubtitles => {
                 vec![json!({"command": ["rescan-external-files"]}).to_string()]
@@ -1896,6 +1911,25 @@ mod tests {
             .to_mpv_json_commands();
         assert!(sub_cmds.iter().any(|c| c.contains("\"sub-font-size\",44")));
         assert!(sub_cmds.iter().any(|c| c.contains("\"background-box\"")));
+
+        let add_sub_sel = PlayerCommand::AddSubtitleTrack {
+            url: "https://example.com/ja.vtt".to_string(),
+            title: "Japanese".to_string(),
+            lang: "ja".to_string(),
+            select: true,
+        }
+        .to_mpv_json_commands();
+        assert_eq!(add_sub_sel.len(), 1);
+        assert!(add_sub_sel[0].contains("\"sub-add\",\"https://example.com/ja.vtt\",\"select\",\"Japanese\",\"ja\""));
+
+        let add_sub_auto = PlayerCommand::AddSubtitleTrack {
+            url: "https://example.com/ar.vtt".to_string(),
+            title: "Arabic (Auto)".to_string(),
+            lang: "ar".to_string(),
+            select: false,
+        }
+        .to_mpv_json_commands();
+        assert!(add_sub_auto[0].contains("\"sub-add\",\"https://example.com/ar.vtt\",\"auto\",\"Arabic (Auto)\",\"ar\""));
 
         let leaky_track = LiveMediaTrack {
             id: 1,

@@ -87,11 +87,9 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[FIXED] Right-Click Inside Music Playlist & Album Popups: Right-clicking any song inside an open playlist or album popup now opens the Music Actions menu right over the popup instead of closing back to the main screen.",
-    "[NEW] YouTube Music Sidebar Right-Click Menu: Right-click any playlist in PLAYLISTS & ALBUMS (or empty sidebar space) to Open, Play All, Shuffle Play, Add All to Queue, Send All to Karaoke, Create New Playlist, Rename, Delete, or Refresh Library.",
-    "[IMPROVED] Cleaner Playback Studio & Minimal Bottom Bar: Removed the redundant top video controls bar, Deck's duplicate mode switcher, and technical config badges from the docked bar.",
-    "[NEW] Redesigned Ad-Block & Subs and Stream Health: Consumer-friendly 1-click subtitle presets with live preview, plain-English sponsor skip toggles, and glanceable Stream Health cards.",
-    "[IMPROVED] Full Video Comments & Alt+R Live Refresh in mpv: Shift+C now loads multi-page full comment threads, and pressing Alt+R refreshes and pulls the newest comments live anytime.",
+    "[FIXED] Multi-Subtitle Support on YouTube Videos: Videos with multiple subtitle languages now load all available manual and curated auto-generated tracks into mpv with clean language codes and labels instead of only loading English.",
+    "[FIXED] Live Subtitle [Reload] Button: Clicking [Reload] in Playback Studio ([5] Ad-Block & Subs) now re-fetches fresh YouTube subtitle tracks and attaches any missing languages live via mpv IPC instead of only rescanning local files.",
+    "[IMPROVED] Instant Subtitle Language Switching: Language pills in Ad-Block & Subs now match normalized language codes (e.g. en/en-US/eng) and prefer manual tracks over auto-generated captions when switching live.",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

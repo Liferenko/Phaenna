@@ -308,6 +308,7 @@ pub struct ResolvedStreamLadder {
     pub video_variants: Vec<ResolvedVideoVariant>,
     pub audio_variants: Vec<ResolvedAudioVariant>,
     pub preferred_sub_url: Option<String>,
+    pub subtitles: Vec<SubtitleTrack>,
 }
 
 /// Extract the Unix `expire=` timestamp query parameter from a signed CDN stream URL.
@@ -765,6 +766,7 @@ pub fn parse_stream_ladder_from_ytdlp_json(
         video_variants,
         audio_variants,
         preferred_sub_url: subs.first().and_then(|s| s.url.clone()),
+        subtitles: subs.to_vec(),
     })
 }
 
@@ -851,6 +853,22 @@ pub async fn resolve_stream_ladder(
     fetch_video_details_with_ladder(cookies_path, video_id, force_ipv4)
         .await
         .and_then(|(_, _, ladder)| ladder)
+}
+
+/// Fetch all available manual and curated auto-generated subtitle tracks for a video via `yt-dlp -J`.
+pub async fn fetch_video_subtitles(
+    cookies_path: Option<&Path>,
+    video_id: &str,
+    force_ipv4: bool,
+) -> Vec<SubtitleTrack> {
+    let clean = video_id.trim_start_matches("RD");
+    let url = format!("https://www.youtube.com/watch?v={}", clean);
+    let val = match run_ytdlp_details_json(cookies_path, &url, force_ipv4).await {
+        Some(v) => Some(v),
+        None if cookies_path.is_some() => run_ytdlp_details_json(None, &url, force_ipv4).await,
+        None => None,
+    };
+    val.map(|v| parse_ytdlp_subtitles_json(&v)).unwrap_or_default()
 }
 
 /// Parse timestamped chapter markers from video descriptions (e.g. `00:00 Intro`, `[1:05:22] Deep Dive`).

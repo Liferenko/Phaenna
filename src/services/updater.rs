@@ -87,9 +87,9 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] Any-Language YouTube Subtitles (90+ Languages): Select any subtitle language—like Arabic, Turkish, Japanese, or Indonesian—on any video. Phaenna now uses on-demand loading with automatic client-side VTT translation and local caching whenever YouTube rate-limits (HTTP 429) auto-translated tracks.",
+    "[FIXED] Process Storm & Memory Stability (Huge thanks to @phamTuan207!): Bounded concurrent yt-dlp/deno extractions with timeouts and automatic cleanup, reaped full mpv process trees on Unix, and added an instant-EOF circuit breaker so failing music tracks never loop endlessly.",
+    "[NEW] Any-Language YouTube Subtitles (90+ Languages): Select any subtitle language—like Arabic, Turkish, Japanese, or Indonesian—on any video with automatic client-side VTT translation and local caching whenever YouTube rate-limits (HTTP 429) auto-translated tracks.",
     "[NEW] Searchable Subtitle Language Dropdown: Replaced the 6 static language pills in Playback Studio ([5] Ad-Block & Subs) with a space-saving searchable dropdown (click or press '/') featuring live filtering, [Native] track pinning, and full keyboard/mouse navigation.",
-    "[FIXED] Direct VTT & HLS Subtitle Playlist Resolution: Preferred direct VTT streams over HLS playlists and added full HLS timedtext playlist resolution so base captions load cleanly before translation.",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

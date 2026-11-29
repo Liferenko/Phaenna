@@ -3383,24 +3383,30 @@ pub async fn report_youtube_watch_progress(
     if is_initial_start && !reported {
         if let Some(cpath) = cookies_path.filter(|p| p.exists()) {
             if let Some(ytdlp_bin) = crate::api::player::find_binary("yt-dlp") {
-                let watch_url = format!("https://www.youtube.com/watch?v={clean_id}");
-                let status = tokio::process::Command::new(ytdlp_bin)
-                    .arg("--ignore-config")
-                    .arg("--no-warnings")
-                    .arg("--simulate")
-                    .arg("--skip-download")
-                    .arg("--mark-watched")
-                    .arg("--cookies")
-                    .arg(cpath)
-                    .arg(&watch_url)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .await;
-                if let Ok(st) = status {
-                    if st.success() {
-                        reported = true;
+                if let Ok(_permit) = crate::api::ytdlp::YTDLP_SEM.acquire().await {
+                    let watch_url = format!("https://www.youtube.com/watch?v={clean_id}");
+                    let mut cmd = tokio::process::Command::new(ytdlp_bin);
+                    cmd.arg("--ignore-config")
+                        .arg("--no-warnings")
+                        .arg("--simulate")
+                        .arg("--skip-download")
+                        .arg("--mark-watched")
+                        .arg("--cookies")
+                        .arg(cpath)
+                        .arg(&watch_url)
+                        .kill_on_drop(true)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null());
+                    if let Ok(Ok(st)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(20),
+                        cmd.status(),
+                    )
+                    .await
+                    {
+                        if st.success() {
+                            reported = true;
+                        }
                     }
                 }
             }

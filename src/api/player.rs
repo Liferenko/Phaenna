@@ -83,7 +83,7 @@ pub fn terminate_owned_player_processes() {
             // as a group leader), reaping yt-dlp/deno children too. Fall
             // back to the bare PID for players not leading a group.
             let group_killed = std::process::Command::new("kill")
-                .args(["-TERM", &format!("-{pid}")])
+                .args(["-TERM", "--", &format!("-{pid}")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

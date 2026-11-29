@@ -25,7 +25,8 @@ use tokio::sync::Semaphore;
 /// they can pile up faster than they finish and starve the machine.
 /// Three concurrent extractions keep feeds/details responsive without
 /// letting the pile-up feedback loop start.
-static YTDLP_SEM: Semaphore = Semaphore::const_new(3);
+pub static YTDLP_SEM: Semaphore = Semaphore::const_new(3);
+const YTDLP_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn parse_ytdlp_json_line(line: &str) -> Option<VideoItem> {
     let val: Value = serde_json::from_str(line).ok()?;
@@ -153,7 +154,7 @@ pub async fn fetch_feed_range(
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
 
-    let Ok(out) = cmd.output().await else {
+    let Ok(Ok(out)) = tokio::time::timeout(YTDLP_CMD_TIMEOUT, cmd.output()).await else {
         return Vec::new();
     };
     let text = String::from_utf8_lossy(&out.stdout);
@@ -263,7 +264,7 @@ pub async fn search_youtube(
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
 
-    let Ok(out) = cmd.output().await else {
+    let Ok(Ok(out)) = tokio::time::timeout(YTDLP_CMD_TIMEOUT, cmd.output()).await else {
         return Vec::new();
     };
     let text = String::from_utf8_lossy(&out.stdout);
@@ -818,7 +819,10 @@ async fn run_ytdlp_details_json(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let out = cmd.output().await.ok()?;
+    let out = tokio::time::timeout(YTDLP_CMD_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     if !out.status.success() {
         return None;
     }

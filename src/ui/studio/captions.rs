@@ -2,6 +2,7 @@
 //! and intuitive Ad & Sponsor Skipper (55%).
 
 use crate::api::sponsorblock::category_label;
+use crate::api::subtitles::{filter_subtitle_languages, subtitle_language_name};
 use crate::config::{SponsorBlockMode, SponsorCategoryPolicy};
 use crate::services::substyler::SubtitlePreset;
 use crate::state::{AppState, PlayOptionsHit};
@@ -13,7 +14,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
     Frame,
 };
 
@@ -28,6 +29,10 @@ pub fn render_captions_page(frame: &mut Frame, area: Rect, state: &mut AppState)
 
     render_subtitles_pane(frame, cols[0], state);
     render_adblock_pane(frame, cols[1], state);
+
+    if state.studio.sub_lang_dropdown_open {
+        render_sub_lang_dropdown(frame, cols[0], state);
+    }
 }
 
 fn parse_hex_color(hex: &str, fallback: Color) -> Color {
@@ -118,30 +123,29 @@ fn render_subtitles_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
         hits,
     );
 
-    // 1: Language picker
-    let def_lower = def_lang.to_lowercase();
-    let lang_pills = ["en", "ar", "ja", "es", "fr", "de"]
-        .into_iter()
-        .map(|code| {
-            let active = def_lower == code
-                || (code == "en" && def_lower.starts_with("english"))
-                || (code == "ar" && def_lower.starts_with("arab"));
-            (
-                if active {
-                    format!("[{}]", code.to_uppercase())
-                } else {
-                    format!(" {} ", code.to_uppercase())
-                },
-                pill_style(active, theme.accent, theme.text_dim),
-                PlayOptionsHit::SetDefaultSubLang(code),
-            )
-        })
-        .collect::<Vec<_>>();
+    // 1: Searchable Language Dropdown Trigger
+    let lang_display = subtitle_language_name(&def_lang);
+    let lang_code_up = crate::api::translate::normalize_target_lang(&def_lang).to_uppercase();
+    let dropdown_open = state.studio.sub_lang_dropdown_open;
+    let loading_lang = state.live_playback.sub_loading_lang.clone();
+    let trigger_lbl = if let Some(ref loading) = loading_lang {
+        format!("[ Loading {loading}... ]")
+    } else {
+        let arrow = if dropdown_open { "▴" } else { "▾" };
+        format!("[ {lang_display} ({lang_code_up}) {arrow} ]")
+    };
+    let trigger_style = if loading_lang.is_some() {
+        Style::default()
+            .fg(Color::Rgb(251, 191, 36))
+            .add_modifier(Modifier::BOLD)
+    } else {
+        pill_style(true, theme.accent, theme.text_dim)
+    };
     render_inline_pills(
         frame,
         rows[1],
         Some((" Language:  ", Style::default().fg(theme.text_dim))),
-        &lang_pills,
+        &[(trigger_lbl, trigger_style, PlayOptionsHit::ToggleSubLangDropdown)],
         hits,
     );
 
@@ -532,4 +536,198 @@ fn render_adblock_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
     );
 
     push_pane_hit(hits, area, 1);
+}
+
+fn render_sub_lang_dropdown(frame: &mut Frame, anchor_pane: Rect, state: &mut AppState) {
+    let theme = *state.base_theme();
+    let green = Color::Rgb(52, 211, 153);
+    let def_norm =
+        crate::api::translate::normalize_target_lang(&state.config.default_sub_lang).to_lowercase();
+
+    let options = filter_subtitle_languages(
+        &state.studio.sub_lang_query,
+        &state.live_playback.available_yt_subtitles,
+    );
+
+    let dd_x = anchor_pane.x.saturating_add(1);
+    let dd_y = anchor_pane.y.saturating_add(3);
+    let max_h = anchor_pane
+        .y
+        .saturating_add(anchor_pane.height)
+        .saturating_sub(dd_y)
+        .max(6);
+    let dd_h = max_h.min(16);
+    let dd_w = anchor_pane.width.saturating_sub(2).max(28);
+    let dd_rect = Rect::new(dd_x, dd_y, dd_w, dd_h);
+
+    frame.render_widget(Clear, dd_rect);
+    let blk = Block::default()
+        .title(Span::styled(
+            format!(" Subtitle Language ({}) ", options.len()),
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.primary))
+        .style(Style::default().bg(Color::Rgb(16, 19, 28)));
+    let inner = blk.inner(dd_rect);
+    frame.render_widget(blk, dd_rect);
+    if inner.width < 12 || inner.height < 4 {
+        return;
+    }
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1), // 0: Search bar
+            Constraint::Length(1), // 1: Divider
+            Constraint::Min(1),    // 2: Filtered language list
+            Constraint::Length(1), // 3: Footer hint
+        ])
+        .split(inner);
+
+    // 0: Search bar
+    let q = &state.studio.sub_lang_query;
+    let search_line = if q.is_empty() {
+        Line::from(vec![
+            Span::styled(
+                " / ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate_words("Type to search languages (Arabic, ja, tr)...", inner.width.saturating_sub(4) as usize),
+                Style::default().fg(theme.text_dim),
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(
+                " / ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{q}█"),
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            ),
+        ])
+    };
+    frame.render_widget(Paragraph::new(search_line), rows[0]);
+
+    // 1: Divider
+    let div = "─".repeat(rows[1].width as usize);
+    frame.render_widget(
+        Paragraph::new(Span::styled(div, Style::default().fg(theme.border_idle))),
+        rows[1],
+    );
+
+    // 2: Scrollable filtered list
+    let list_area = rows[2];
+    let cap = list_area.height as usize;
+    if options.is_empty() {
+        state.studio.sub_lang_cursor = 0;
+        state.studio.sub_lang_scroll = 0;
+    } else {
+        if state.studio.sub_lang_cursor >= options.len() {
+            state.studio.sub_lang_cursor = options.len() - 1;
+        }
+        if state.studio.sub_lang_cursor < state.studio.sub_lang_scroll {
+            state.studio.sub_lang_scroll = state.studio.sub_lang_cursor;
+        } else if cap > 0 && state.studio.sub_lang_cursor >= state.studio.sub_lang_scroll + cap {
+            state.studio.sub_lang_scroll = state.studio.sub_lang_cursor + 1 - cap;
+        }
+    }
+
+    // Isolate hitboxes while dropdown is open so clicks cannot bleed through to controls behind it.
+    let mut dd_hits: Vec<(Rect, PlayOptionsHit)> = Vec::new();
+    let mut list_lines: Vec<Line> = Vec::new();
+
+    if options.is_empty() {
+        list_lines.push(Line::from(Span::styled(
+            "   No matching languages.",
+            Style::default().fg(theme.text_dim),
+        )));
+    } else {
+        let scroll = state.studio.sub_lang_scroll;
+        let cursor = state.studio.sub_lang_cursor;
+        for (vis_idx, opt) in options.iter().skip(scroll).take(cap).enumerate() {
+            let abs_idx = scroll + vis_idx;
+            let is_cursor = abs_idx == cursor;
+            let opt_norm = crate::api::translate::normalize_target_lang(&opt.code).to_lowercase();
+            let is_active = opt_norm == def_norm;
+
+            let badge = if opt.is_native { "[Native]" } else { "[Auto]" };
+            let badge_w = badge.len() + 2;
+            let left_max = (list_area.width as usize).saturating_sub(badge_w + 4);
+            let label_txt = truncate_words(&format!("{} ({})", opt.label, opt.code), left_max);
+            let pad_w = left_max.saturating_sub(label_txt.chars().count()).max(1);
+
+            let row_bg = if is_cursor {
+                Color::Rgb(32, 39, 58)
+            } else {
+                Color::Rgb(16, 19, 28)
+            };
+            let fg_main = if is_cursor {
+                theme.accent
+            } else if is_active {
+                green
+            } else {
+                theme.text
+            };
+            let main_style = if is_cursor || is_active {
+                Style::default()
+                    .fg(fg_main)
+                    .bg(row_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(fg_main).bg(row_bg)
+            };
+            let badge_style = Style::default()
+                .fg(if opt.is_native { green } else { theme.text_dim })
+                .bg(row_bg);
+
+            let marker = if is_active {
+                " ● "
+            } else if is_cursor {
+                " ▸ "
+            } else {
+                "   "
+            };
+            list_lines.push(Line::from(vec![
+                Span::styled(marker, main_style),
+                Span::styled(label_txt, main_style),
+                Span::styled(" ".repeat(pad_w), Style::default().bg(row_bg)),
+                Span::styled(format!("{badge} "), badge_style),
+            ]));
+            let row_rect = Rect::new(
+                list_area.x,
+                list_area.y.saturating_add(vis_idx as u16),
+                list_area.width,
+                1,
+            );
+            dd_hits.push((row_rect, PlayOptionsHit::PickSubLang(opt.code.clone())));
+        }
+    }
+    frame.render_widget(Paragraph::new(list_lines), list_area);
+
+    // 3: Footer hint
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_words(
+                " ↑/↓ Move · Enter Select · Esc Close",
+                rows[3].width as usize,
+            ),
+            Style::default().fg(theme.text_dim),
+        )),
+        rows[3],
+    );
+
+    dd_hits.push((dd_rect, PlayOptionsHit::SubLangDropdownNoop));
+    dd_hits.push((frame.area(), PlayOptionsHit::CloseSubLangDropdown));
+    state.live_playback.play_hitboxes = dd_hits;
 }

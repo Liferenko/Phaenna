@@ -1987,7 +1987,7 @@ async fn handle_app_message(
                 && !subs.is_empty()
                 && state.active_playback_video_id.as_deref() == Some(video_id.as_str())
             {
-                let added = attach_subtitles_to_mpv(state, &subs, None);
+                let added = attach_subtitles_to_mpv(state, &subs, None, tx, client);
                 if added > 0 {
                     state.log_studio_event("SUBS", format!("Attached {added} subtitle track(s)"));
                 }
@@ -2025,25 +2025,69 @@ async fn handle_app_message(
                 if is_reload {
                     state.live_playback.loaded_sub_keys.clear();
                 }
-                let added = attach_subtitles_to_mpv(state, &subtitles, None);
+                let added = attach_subtitles_to_mpv(state, &subtitles, None, tx, client);
                 if is_reload {
-                    if added > 0 {
+                    if !subtitles.is_empty() && state.config.subtitles_enabled {
+                        let target = state.config.default_sub_lang.clone();
+                        spawn_on_demand_subtitle_load(
+                            video_id.clone(),
+                            subtitles.clone(),
+                            target,
+                            state,
+                            tx,
+                            client,
+                        );
+                    } else if added > 0 {
                         state.log_studio_event(
                             "SUBS",
                             format!("Reloaded & attached {added} subtitle track(s)"),
                         );
                         state.show_toast(format!("Loaded {added} subtitle track(s)"));
-                    } else if !subtitles.is_empty() {
-                        state.show_toast(format!(
-                            "All {} subtitle track(s) already loaded",
-                            subtitles.len()
-                        ));
                     } else {
                         state.show_toast("No subtitle tracks found for this video");
                     }
                 } else if added > 0 {
                     state.log_studio_event("SUBS", format!("Attached {added} subtitle track(s)"));
                 }
+            }
+        }
+        AppMessage::LiveSubtitleFileReady { video_id, file } => {
+            if state.active_playback_video_id.as_deref() == Some(video_id.as_str()) {
+                state.live_playback.sub_loading_lang = None;
+                if state.has_live_ipc() {
+                    let key = format!("file::{}", file.lang.to_ascii_lowercase());
+                    state.live_playback.loaded_sub_keys.insert(key);
+                    state.live_playback.sub_visible = true;
+                    state.config.subtitles_enabled = true;
+                    state.send_player_cmd(PlayerCommand::AddSubtitleTrack {
+                        url: file.path,
+                        title: file.title.clone(),
+                        lang: file.lang.clone(),
+                        select: true,
+                    });
+                    state.send_player_cmd(PlayerCommand::SetSubVisible(true));
+                    if file.was_translated {
+                        state.log_studio_event(
+                            "SUBS",
+                            format!("Auto-translated & loaded {}", file.title),
+                        );
+                        state.show_toast(format!("Subtitles ready: {}", file.title));
+                    } else {
+                        state.log_studio_event("SUBS", format!("Loaded {}", file.title));
+                        state.show_toast(format!("Subtitles: {}", file.title));
+                    }
+                }
+            }
+        }
+        AppMessage::LiveSubtitleLoadFailed {
+            video_id,
+            lang_label,
+            error,
+        } => {
+            if state.active_playback_video_id.as_deref() == Some(video_id.as_str()) {
+                state.live_playback.sub_loading_lang = None;
+                state.log_studio_event("SUBS", format!("Failed loading {lang_label}: {error}"));
+                state.show_toast(format!("Could not load {lang_label} subtitles: {error}"));
             }
         }
         AppMessage::SponsorSegmentsLoaded { video_id, segments } => {
@@ -2428,7 +2472,8 @@ async fn handle_app_message(
                             if detail_match {
                                 let subs = state.detail_subtitles.clone();
                                 let pref_idx = Some(state.detail_selected_sub_idx);
-                                let added = attach_subtitles_to_mpv(state, &subs, pref_idx);
+                                let added =
+                                    attach_subtitles_to_mpv(state, &subs, pref_idx, tx, client);
                                 if added > 0 {
                                     state.log_studio_event(
                                         "SUBS",
@@ -2444,7 +2489,8 @@ async fn handle_app_message(
                                     .map(|l| l.subtitles.clone())
                                     .filter(|s| !s.is_empty());
                                 if let Some(subs) = cached_subs {
-                                    let added = attach_subtitles_to_mpv(state, &subs, None);
+                                    let added =
+                                        attach_subtitles_to_mpv(state, &subs, None, tx, client);
                                     if added > 0 {
                                         state.log_studio_event(
                                             "SUBS",
@@ -7737,26 +7783,69 @@ fn apply_live_subtitle_style(state: &AppState) {
     }
 }
 
+fn find_live_mpv_sub_track_for_lang(state: &AppState, lang: &str) -> Option<i64> {
+    let norm = crate::api::translate::normalize_target_lang(lang).to_ascii_lowercase();
+    let short_norm = crate::api::subtitles::normalize_sub_lang_code(lang).to_ascii_lowercase();
+    for want_auto in [false, true] {
+        if let Some(sid) = state
+            .live_playback
+            .sub_tracks
+            .iter()
+            .find(|t| {
+                let is_auto = t
+                    .title
+                    .as_deref()
+                    .map(|s| s.to_ascii_lowercase().contains("auto"))
+                    .unwrap_or(false);
+                if is_auto != want_auto {
+                    return false;
+                }
+                t.lang
+                    .as_deref()
+                    .map(|l| {
+                        let low = l.to_ascii_lowercase();
+                        low == norm
+                            || low == short_norm
+                            || low.starts_with(&format!("{norm}-"))
+                            || low.starts_with(&format!("{short_norm}-"))
+                            || crate::api::subtitles::normalize_sub_lang_code(&low)
+                                .eq_ignore_ascii_case(&short_norm)
+                    })
+                    .unwrap_or(false)
+            })
+            .map(|t| t.id)
+        {
+            return Some(sid);
+        }
+    }
+    None
+}
+
 fn attach_subtitles_to_mpv(
     state: &mut AppState,
     tracks: &[crate::api::subtitles::SubtitleTrack],
     preferred_idx_override: Option<usize>,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
 ) -> usize {
+    if !tracks.is_empty() {
+        state.live_playback.available_yt_subtitles = tracks.to_vec();
+    }
     if !state.has_live_ipc() || tracks.is_empty() {
         return 0;
     }
-    let preferred_idx = preferred_idx_override
-        .filter(|&i| i < tracks.len())
-        .unwrap_or_else(|| {
-            crate::api::subtitles::select_preferred_subtitle_index(
-                tracks,
-                &state.config.default_sub_lang,
-            )
-        });
-    let should_select = state.config.subtitles_enabled && state.live_playback.active_sid.is_none();
-    let mut added = 0usize;
 
-    for (idx, track) in tracks.iter().enumerate() {
+    let preferred_code = preferred_idx_override
+        .and_then(|i| tracks.get(i))
+        .map(|t| t.code.clone())
+        .unwrap_or_else(|| state.config.default_sub_lang.clone());
+    let pref_norm = crate::api::translate::normalize_target_lang(&preferred_code).to_ascii_lowercase();
+    let should_select = state.config.subtitles_enabled;
+    let mut added = 0usize;
+    let mut preferred_matched_native = false;
+
+    // Only attach creator-uploaded manual tracks eagerly (no `&tlang=` rate-limit burst!).
+    for track in tracks.iter().filter(|t| !t.is_auto) {
         let Some(url) = track.url.as_deref() else {
             continue;
         };
@@ -7764,25 +7853,23 @@ fn attach_subtitles_to_mpv(
             continue;
         }
         let code_low = track.code.to_ascii_lowercase();
-        let key = format!("{code_low}::{}", track.is_auto);
+        let is_preferred = code_low == pref_norm
+            || code_low.starts_with(&format!("{pref_norm}-"))
+            || crate::api::subtitles::normalize_sub_lang_code(&code_low)
+                .eq_ignore_ascii_case(crate::api::subtitles::normalize_sub_lang_code(&pref_norm));
+        if is_preferred {
+            preferred_matched_native = true;
+        }
+        let key = format!("{code_low}::false");
         if state.live_playback.loaded_sub_keys.contains(&key) {
             continue;
         }
         let already_in_mpv = state.live_playback.sub_tracks.iter().any(|existing| {
-            let ex_lang = existing
+            existing
                 .lang
                 .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if ex_lang != code_low {
-                return false;
-            }
-            let ex_auto = existing
-                .title
-                .as_deref()
-                .map(|t| t.to_ascii_lowercase().contains("auto"))
-                .unwrap_or(false);
-            ex_auto == track.is_auto
+                .map(|l| l.eq_ignore_ascii_case(&code_low))
+                .unwrap_or(false)
         });
         if already_in_mpv {
             state.live_playback.loaded_sub_keys.insert(key);
@@ -7792,13 +7879,132 @@ fn attach_subtitles_to_mpv(
             url: url.to_string(),
             title: track.display_label(),
             lang: track.code.clone(),
-            select: should_select && idx == preferred_idx,
+            select: should_select && is_preferred,
         });
         state.live_playback.loaded_sub_keys.insert(key);
         added += 1;
     }
 
+    // If the user's preferred language wasn't a manual track, resolve it on-demand
+    // (direct fetch -> local VTT translation fallback if YouTube returns HTTP 429).
+    if should_select && !preferred_matched_native {
+        if let Some(sid) = find_live_mpv_sub_track_for_lang(state, &preferred_code) {
+            state.live_playback.active_sid = Some(sid);
+            state.live_playback.sub_visible = true;
+            state.send_player_cmd(PlayerCommand::SetSubTrack(sid));
+        } else if let Some(vid) = state.active_playback_video_id.clone() {
+            let file_key = format!("file::{pref_norm}");
+            if !state.live_playback.loaded_sub_keys.contains(&file_key) {
+                spawn_on_demand_subtitle_load(
+                    vid,
+                    tracks.to_vec(),
+                    preferred_code,
+                    state,
+                    tx,
+                    client,
+                );
+            }
+        }
+    }
+
     added
+}
+
+fn spawn_on_demand_subtitle_load(
+    video_id: String,
+    mut tracks: Vec<crate::api::subtitles::SubtitleTrack>,
+    target_lang: String,
+    state: &mut AppState,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    let label = crate::api::subtitles::subtitle_language_name(&target_lang);
+    state.live_playback.sub_loading_lang = Some(label.clone());
+    let cookies_path = state.config.cookies_path().ok();
+    let force_ipv4 = state.config.force_ipv4;
+    let c = client.clone();
+    let tx_sub = tx.clone();
+
+    tokio::spawn(async move {
+        if tracks.is_empty() {
+            tracks = fetch_video_subtitles(cookies_path.as_deref(), &video_id, force_ipv4).await;
+        }
+        match crate::api::subtitles::prepare_subtitle_track_for_lang(
+            &c,
+            &video_id,
+            &tracks,
+            &target_lang,
+        )
+        .await
+        {
+            Ok(file) => {
+                let _ = tx_sub
+                    .send(AppMessage::LiveSubtitleFileReady { video_id, file })
+                    .await;
+            }
+            Err(err) => {
+                let _ = tx_sub
+                    .send(AppMessage::LiveSubtitleLoadFailed {
+                        video_id,
+                        lang_label: label,
+                        error: err.to_string(),
+                    })
+                    .await;
+            }
+        }
+    });
+}
+
+fn select_subtitle_language_live(
+    lang: &str,
+    state: &mut AppState,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    let norm = crate::api::translate::normalize_target_lang(lang);
+    let label = crate::api::subtitles::subtitle_language_name(&norm);
+    state.config.default_sub_lang = norm.clone();
+    state.config.subtitles_enabled = true;
+    let _ = state.config.save();
+
+    if state.has_live_ipc() {
+        if let Some(sid) = find_live_mpv_sub_track_for_lang(state, &norm) {
+            state.live_playback.active_sid = Some(sid);
+            state.live_playback.sub_visible = true;
+            state.send_player_cmd(PlayerCommand::SetSubTrack(sid));
+            state.send_player_cmd(PlayerCommand::SetSubVisible(true));
+            state.show_toast(format!("Subtitles: {label}"));
+        } else if !state.live_playback.is_local_file {
+            if let Some(vid) = state.active_playback_video_id.clone() {
+                let tracks = if !state.live_playback.available_yt_subtitles.is_empty() {
+                    state.live_playback.available_yt_subtitles.clone()
+                } else if state
+                    .detail_video
+                    .as_ref()
+                    .is_some_and(|v| v.id == vid)
+                    && !state.detail_subtitles.is_empty()
+                {
+                    state.detail_subtitles.clone()
+                } else {
+                    let clean = vid.trim_start_matches("RD");
+                    state
+                        .stream_ladder_cache
+                        .get(&vid)
+                        .or_else(|| state.stream_ladder_cache.get(clean))
+                        .map(|l| l.subtitles.clone())
+                        .unwrap_or_default()
+                };
+                state.show_toast(format!("Loading {label} subtitles..."));
+                spawn_on_demand_subtitle_load(vid, tracks, norm, state, tx, client);
+            } else {
+                state.show_toast(format!("Default Sub Lang: {label}"));
+            }
+        } else {
+            state.show_toast(format!("Default Sub Lang: {label}"));
+        }
+    } else {
+        state.show_toast(format!("Default Sub Lang: {label}"));
+    }
 }
 
 fn spawn_live_subtitles_fetch(
@@ -8219,50 +8425,26 @@ async fn apply_play_options_hit(
             let _ = state.config.save();
         }
         PlayOptionsHit::SetDefaultSubLang(lang) => {
-            state.config.default_sub_lang = lang.to_string();
-            let _ = state.config.save();
-            if state.has_live_ipc() {
-                let norm = crate::api::subtitles::normalize_sub_lang_code(lang).to_ascii_lowercase();
-                let mut best_sid = None;
-                for want_auto in [false, true] {
-                    if let Some(sid) = state
-                        .live_playback
-                        .sub_tracks
-                        .iter()
-                        .find(|t| {
-                            let is_auto = t
-                                .title
-                                .as_deref()
-                                .map(|s| s.to_ascii_lowercase().contains("auto"))
-                                .unwrap_or(false);
-                            if is_auto != want_auto {
-                                return false;
-                            }
-                            t.lang
-                                .as_deref()
-                                .map(|l| {
-                                    let low = l.to_ascii_lowercase();
-                                    low == norm
-                                        || low.starts_with(&format!("{norm}-"))
-                                        || crate::api::subtitles::normalize_sub_lang_code(&low)
-                                            .eq_ignore_ascii_case(&norm)
-                                })
-                                .unwrap_or(false)
-                        })
-                        .map(|t| t.id)
-                    {
-                        best_sid = Some(sid);
-                        break;
-                    }
-                }
-                if let Some(sid) = best_sid {
-                    state.live_playback.active_sid = Some(sid);
-                    state.live_playback.sub_visible = true;
-                    state.send_player_cmd(PlayerCommand::SetSubTrack(sid));
-                }
-            }
-            state.show_toast(format!("Default Sub Lang: {lang}"));
+            select_subtitle_language_live(lang, state, tx, client);
         }
+        PlayOptionsHit::ToggleSubLangDropdown => {
+            state.studio.sub_lang_dropdown_open = !state.studio.sub_lang_dropdown_open;
+            if state.studio.sub_lang_dropdown_open {
+                state.studio.sub_lang_query.clear();
+                state.studio.sub_lang_cursor = 0;
+                state.studio.sub_lang_scroll = 0;
+            }
+        }
+        PlayOptionsHit::CloseSubLangDropdown => {
+            state.studio.sub_lang_dropdown_open = false;
+            state.studio.sub_lang_query.clear();
+        }
+        PlayOptionsHit::PickSubLang(code) => {
+            state.studio.sub_lang_dropdown_open = false;
+            state.studio.sub_lang_query.clear();
+            select_subtitle_language_live(&code, state, tx, client);
+        }
+        PlayOptionsHit::SubLangDropdownNoop => {}
         PlayOptionsHit::SetSubFont(font) => {
             state.config.subtitle_style.font_family = font.to_string();
             state.config.subtitle_style.preset = crate::services::substyler::SubtitlePreset::Custom;
@@ -10070,6 +10252,22 @@ async fn handle_mouse_event(
                 } else {
                     -1
                 };
+                if state.studio.page == StudioPage::CaptionsSkip
+                    && state.studio.sub_lang_dropdown_open
+                {
+                    let opts = crate::api::subtitles::filter_subtitle_languages(
+                        &state.studio.sub_lang_query,
+                        &state.live_playback.available_yt_subtitles,
+                    );
+                    if !opts.is_empty() {
+                        state.studio.sub_lang_cursor = if delta > 0 {
+                            (state.studio.sub_lang_cursor + 1).min(opts.len() - 1)
+                        } else {
+                            state.studio.sub_lang_cursor.saturating_sub(1)
+                        };
+                    }
+                    return true;
+                }
                 let scroll_hit = match state.studio.page {
                     StudioPage::AudioSync => Some(PlayOptionsHit::ScrollAudioTracks(delta)),
                     StudioPage::CaptionsSkip => {
@@ -12223,8 +12421,66 @@ async fn handle_overlay_key(
             }
             _ => {}
         },
-        ActiveOverlay::PlayOptions => match code {
-            KeyCode::Esc | KeyCode::Char('p') => state.overlay = ActiveOverlay::None,
+        ActiveOverlay::PlayOptions => {
+            if state.studio.page == StudioPage::CaptionsSkip && state.studio.sub_lang_dropdown_open
+            {
+                let opts = crate::api::subtitles::filter_subtitle_languages(
+                    &state.studio.sub_lang_query,
+                    &state.live_playback.available_yt_subtitles,
+                );
+                match code {
+                    KeyCode::Esc => {
+                        state.studio.sub_lang_dropdown_open = false;
+                        state.studio.sub_lang_query.clear();
+                    }
+                    KeyCode::Up => {
+                        state.studio.sub_lang_cursor =
+                            state.studio.sub_lang_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down => {
+                        if !opts.is_empty() {
+                            state.studio.sub_lang_cursor =
+                                (state.studio.sub_lang_cursor + 1).min(opts.len() - 1);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(opt) = opts.get(state.studio.sub_lang_cursor) {
+                            let picked = opt.code.clone();
+                            state.studio.sub_lang_dropdown_open = false;
+                            state.studio.sub_lang_query.clear();
+                            select_subtitle_language_live(&picked, state, tx, client);
+                        } else {
+                            state.studio.sub_lang_dropdown_open = false;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        state.studio.sub_lang_query.pop();
+                        state.studio.sub_lang_cursor = 0;
+                        state.studio.sub_lang_scroll = 0;
+                    }
+                    KeyCode::Char(c)
+                        if !modifiers.contains(KeyModifiers::CONTROL)
+                            && !modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        state.studio.sub_lang_query.push(c);
+                        state.studio.sub_lang_cursor = 0;
+                        state.studio.sub_lang_scroll = 0;
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            match code {
+            KeyCode::Esc | KeyCode::Char('p') => {
+                state.studio.sub_lang_dropdown_open = false;
+                state.overlay = ActiveOverlay::None;
+            }
+            KeyCode::Char('/') if state.studio.page == StudioPage::CaptionsSkip => {
+                state.studio.sub_lang_dropdown_open = true;
+                state.studio.sub_lang_query.clear();
+                state.studio.sub_lang_cursor = 0;
+                state.studio.sub_lang_scroll = 0;
+            }
             KeyCode::Char('1') => {
                 state.studio.page = StudioPage::Deck;
                 state.studio.pane_focus = 0;
@@ -12756,7 +13012,8 @@ async fn handle_overlay_key(
                 }
             }
             _ => {}
-        },
+            }
+        }
         ActiveOverlay::Search => match code {
             KeyCode::Esc => {
                 if state.search_focus == SearchFocus::Results {

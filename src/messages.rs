@@ -86,6 +86,15 @@ pub enum AppMessage {
         subtitles: Vec<SubtitleTrack>,
         is_reload: bool,
     },
+    LiveSubtitleFileReady {
+        video_id: String,
+        file: crate::api::subtitles::ResolvedSubtitleFile,
+    },
+    LiveSubtitleLoadFailed {
+        video_id: String,
+        lang_label: String,
+        error: String,
+    },
 
     // Community Enrichment
     SponsorSegmentsLoaded {

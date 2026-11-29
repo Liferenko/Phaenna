@@ -87,9 +87,9 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[FIXED] Multi-Subtitle Support on YouTube Videos: Videos with multiple subtitle languages now load all available manual and curated auto-generated tracks into mpv with clean language codes and labels instead of only loading English.",
-    "[FIXED] Live Subtitle [Reload] Button: Clicking [Reload] in Playback Studio ([5] Ad-Block & Subs) now re-fetches fresh YouTube subtitle tracks and attaches any missing languages live via mpv IPC instead of only rescanning local files.",
-    "[IMPROVED] Instant Subtitle Language Switching: Language pills in Ad-Block & Subs now match normalized language codes (e.g. en/en-US/eng) and prefer manual tracks over auto-generated captions when switching live.",
+    "[NEW] Any-Language YouTube Subtitles (90+ Languages): Select any subtitle language—like Arabic, Turkish, Japanese, or Indonesian—on any video. Phaenna now uses on-demand loading with automatic client-side VTT translation and local caching whenever YouTube rate-limits (HTTP 429) auto-translated tracks.",
+    "[NEW] Searchable Subtitle Language Dropdown: Replaced the 6 static language pills in Playback Studio ([5] Ad-Block & Subs) with a space-saving searchable dropdown (click or press '/') featuring live filtering, [Native] track pinning, and full keyboard/mouse navigation.",
+    "[FIXED] Direct VTT & HLS Subtitle Playlist Resolution: Preferred direct VTT streams over HLS playlists and added full HLS timedtext playlist resolution so base captions load cleanly before translation.",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

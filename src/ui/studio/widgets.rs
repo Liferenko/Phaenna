@@ -38,26 +38,29 @@ pub fn format_speed_bps(bps: u64) -> String {
 
 pub fn truncate_words(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
+    if crate::ui::bidi::display_width(trimmed) <= max_chars {
+        return crate::ui::bidi::shape_tui_line(trimmed);
     }
     if max_chars <= 3 {
-        return trimmed.chars().take(max_chars).collect();
+        return crate::ui::bidi::truncate_to_width(trimmed, max_chars);
     }
     let limit = max_chars - 3;
     let mut byte_end = 0usize;
+    let mut used = 0usize;
     let mut last_space = None;
-    for (i, (b_idx, ch)) in trimmed.char_indices().enumerate() {
-        if i >= limit {
+    for (b_idx, ch) in trimmed.char_indices() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > limit {
             break;
         }
+        used += cw;
         byte_end = b_idx + ch.len_utf8();
         if ch.is_whitespace() {
             last_space = Some(b_idx);
         }
     }
     let cut = last_space.filter(|&p| p >= byte_end / 2).unwrap_or(byte_end);
-    format!("{}...", trimmed[..cut].trim_end())
+    crate::ui::bidi::shape_tui_line(&format!("{}...", trimmed[..cut].trim_end()))
 }
 
 pub fn mode_badge_color(pm: PerformanceMode) -> Color {

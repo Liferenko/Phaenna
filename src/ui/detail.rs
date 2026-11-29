@@ -22,101 +22,43 @@ use ratatui::{
     Frame,
 };
 
-/// Wrap text strictly on word boundaries so words never concatenate across line wraps.
+/// Wrap text strictly on word boundaries using true terminal display widths
+/// and apply Unicode BiDi / Arabic shaping to each resulting visual line.
 pub fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
     let limit = max_width.max(8);
-    let mut out = Vec::new();
     let cleaned: String = text
         .chars()
         .filter(|c| !matches!(c, '\u{200B}' | '\u{FEFF}' | '\u{200E}' | '\u{200F}'))
         .collect();
     let normalized = cleaned.replace("\r\n", "\n").replace(['\t', '\u{00a0}'], " ");
-
-    for raw_line in normalized.split('\n') {
-        let words: Vec<&str> = raw_line.split_whitespace().collect();
-        if words.is_empty() {
-            out.push(String::new());
-            continue;
-        }
-        let mut current = String::new();
-        let mut curr_len = 0usize;
-
-        for word in words {
-            let wlen = word.chars().count();
-            if current.is_empty() {
-                if wlen <= limit {
-                    current.push_str(word);
-                    curr_len = wlen;
-                } else {
-                    let mut chunk = String::new();
-                    let mut clen = 0usize;
-                    for ch in word.chars() {
-                        chunk.push(ch);
-                        clen += 1;
-                        if clen >= limit {
-                            out.push(std::mem::take(&mut chunk));
-                            clen = 0;
-                        }
-                    }
-                    if !chunk.is_empty() {
-                        current = chunk;
-                        curr_len = clen;
-                    }
-                }
-            } else if curr_len + 1 + wlen <= limit {
-                current.push(' ');
-                current.push_str(word);
-                curr_len += 1 + wlen;
-            } else {
-                out.push(std::mem::take(&mut current));
-                curr_len = 0;
-                if wlen <= limit {
-                    current.push_str(word);
-                    curr_len = wlen;
-                } else {
-                    let mut chunk = String::new();
-                    let mut clen = 0usize;
-                    for ch in word.chars() {
-                        chunk.push(ch);
-                        clen += 1;
-                        if clen >= limit {
-                            out.push(std::mem::take(&mut chunk));
-                            clen = 0;
-                        }
-                    }
-                    if !chunk.is_empty() {
-                        current = chunk;
-                        curr_len = clen;
-                    }
-                }
-            }
-        }
-        if !current.is_empty() {
-            out.push(current);
-        }
-    }
-
-    if out.is_empty() {
-        out.push(String::new());
-    }
-    out
+    crate::ui::bidi::wrap_words_width(&normalized, limit)
 }
 
-/// Truncate cleanly at a word boundary when text exceeds `max_width`.
+/// Truncate cleanly at a word boundary when text exceeds `max_width` terminal columns,
+/// applying Unicode BiDi / Arabic shaping for TUI rendering.
 pub fn truncate_word_boundary(text: &str, max_width: usize) -> String {
     let limit = max_width.max(4);
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= limit {
-        return collapsed;
+    if crate::ui::bidi::display_width(&collapsed) <= limit {
+        return crate::ui::bidi::shape_tui_line(&collapsed);
     }
     let budget = limit.saturating_sub(3);
-    let prefix: String = collapsed.chars().take(budget).collect();
+    let mut prefix = String::new();
+    let mut used = 0usize;
+    for ch in collapsed.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > budget {
+            break;
+        }
+        prefix.push(ch);
+        used += cw;
+    }
     if let Some(last_sp) = prefix.rfind(' ') {
-        if last_sp >= budget / 3 {
-            return format!("{}...", &prefix[..last_sp]);
+        if last_sp >= prefix.len() / 3 {
+            return crate::ui::bidi::shape_tui_line(&format!("{}...", &prefix[..last_sp]));
         }
     }
-    format!("{prefix}...")
+    crate::ui::bidi::shape_tui_line(&format!("{prefix}..."))
 }
 
 fn sponsor_color(category: &str) -> Color {

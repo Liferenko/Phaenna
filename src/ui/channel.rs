@@ -157,7 +157,7 @@ pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect
             let title_text = if sel {
                 marquee_window(&v.title, title_w, state.ticker_step)
             } else {
-                v.title.chars().take(title_w).collect::<String>()
+                crate::ui::bidi::truncate_to_width(&v.title, title_w)
             };
 
             let mut row_spans = vec![

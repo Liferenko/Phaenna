@@ -1,6 +1,6 @@
 [package]
 name = "phaenna"
-version = "1.7.0"
+version = "1.8.0"
 edition = "2021"
 description = "Phaenna — High-definition terminal YouTube theatre, discovery crucible, SponsorBlock companion, and analytics engine"
 authors = ["Abdullah Binmadhi"]
@@ -41,6 +41,8 @@ qrcode            = { version = "0.14.1", default-features = false }
 tokio-tungstenite = "0.30.0"
 futures-util      = "0.3.34"
 tempfile          = "3"
+unicode-bidi      = "0.3"
+unicode-width     = "0.1"
 
 [dev-dependencies]
 tokio-test = "0.4"

@@ -24,20 +24,32 @@ fn now_unix_home() -> i64 {
         .as_secs() as i64
 }
 
-/// Smooth circular stock-ticker window over overflowing card/hero titles (UTF-8 safe).
+/// Smooth circular stock-ticker window over overflowing card/hero titles (UTF-8, BiDi, & CJK-width safe).
 pub fn marquee_window(text: &str, width: usize, step: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= width || step == 0 {
-        return chars.into_iter().take(width).collect();
+    if crate::ui::bidi::display_width(text) <= width || step == 0 {
+        return crate::ui::bidi::truncate_to_width(text, width);
     }
+    let shaped = crate::ui::bidi::shape_tui_line(text);
+    let chars: Vec<char> = shaped.chars().collect();
     let sep = [' ', ' ', ' ', '/', '/', '/', ' ', ' ', ' '];
     let mut tape = chars;
     tape.extend_from_slice(&sep);
     let start = step % tape.len();
-    (0..width).map(|i| tape[(start + i) % tape.len()]).collect()
+    let mut out = String::new();
+    let mut used = 0usize;
+    for i in 0..tape.len() {
+        let ch = tape[(start + i) % tape.len()];
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > width {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out
 }
 
 pub const TOP_BAR_HEIGHT: u16 = 2;
@@ -941,7 +953,7 @@ fn render_hero_stage(
         let mut lines = Vec::new();
         for (i, item) in cw_items.iter().take(4).enumerate() {
             let max_t = cols[2].width.saturating_sub(11) as usize;
-            let short_t: String = item.title.chars().take(max_t).collect();
+            let short_t = crate::ui::bidi::truncate_to_width(&item.title, max_t);
             let dur = item.display_duration();
             lines.push(Line::from(vec![
                 Span::styled(
@@ -1107,7 +1119,7 @@ fn render_continue_watching_deck(
 
         let prefix = if sel { " > " } else { "   " };
         let title_budget = (list_w as usize).saturating_sub(14);
-        let title_trunc: String = v.title.chars().take(title_budget).collect();
+        let title_trunc = crate::ui::bidi::truncate_to_width(&v.title, title_budget);
 
         let status_label = if is_finished {
             "FINISHED - press [x] to remove".to_string()
@@ -1462,7 +1474,7 @@ fn render_video_grid(
         let single_title = if focused {
             marquee_window(&v.title, inner_w, state.ticker_step)
         } else {
-            v.title.chars().take(inner_w).collect()
+            crate::ui::bidi::truncate_to_width(&v.title, inner_w)
         };
 
         let dur_badge = v.display_duration();
@@ -1470,11 +1482,9 @@ fn render_video_grid(
         let uploader_w = inner_w
             .saturating_sub(inline_new_w + dur_badge.chars().count() + 2)
             .max(6);
-        let uploader_str: String = format!("{} >", v.display_uploader())
-            .chars()
-            .take(uploader_w)
-            .collect();
-        let uploader_actual_w = uploader_str.chars().count();
+        let uploader_str =
+            crate::ui::bidi::truncate_to_width(&format!("{} >", v.display_uploader()), uploader_w);
+        let uploader_actual_w = crate::ui::bidi::display_width(&uploader_str);
         let pad_between = inner_w
             .saturating_sub(inline_new_w + uploader_actual_w + dur_badge.chars().count())
             .max(1);
@@ -1971,7 +1981,11 @@ mod tests {
 
         let cjk = "日本語タイトルのテスト動画再生";
         let cjk_win = marquee_window(cjk, 8, 3);
-        assert_eq!(cjk_win.chars().count(), 8);
+        assert!(crate::ui::bidi::display_width(&cjk_win) <= 8);
+        assert!(!cjk_win.is_empty());
+
+        let heb = marquee_window("שלום", 12, 0);
+        assert_eq!(heb, "םולש");
 
         let mut st = AppState::new(Config::default());
         st.ticker_step = 4;

@@ -30,19 +30,32 @@ fn rect_intersects_optional(r: Rect, modal: Option<Rect>) -> bool {
     })
 }
 
-pub(crate) fn truncate_str(s: &str, max_chars: usize) -> String {
+fn truncate_str_logical(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
     }
-    let count = s.chars().count();
-    if count <= max_chars {
+    if crate::ui::bidi::display_width(s) <= max_chars {
         return s.to_string();
     }
     if max_chars == 1 {
         return "…".to_string();
     }
-    let prefix: String = s.chars().take(max_chars - 1).collect();
+    let budget = max_chars - 1;
+    let mut prefix = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > budget {
+            break;
+        }
+        prefix.push(ch);
+        used += cw;
+    }
     format!("{prefix}…")
+}
+
+pub(crate) fn truncate_str(s: &str, max_chars: usize) -> String {
+    crate::ui::bidi::shape_tui_line(&truncate_str_logical(s, max_chars))
 }
 
 /// Queue a square cover image (`ytm:...`) if missing from cache, accepting canonical or bare keys cleanly.
@@ -120,16 +133,16 @@ fn wrap_words_bounded(text: &str, width: usize, max_lines: usize) -> Vec<String>
     let mut overflowed = false;
 
     for word in words {
-        let wlen = word.chars().count();
+        let wlen = crate::ui::bidi::display_width(word);
         if cur.is_empty() {
             if wlen <= width {
                 cur.push_str(word);
             } else {
-                cur = truncate_str(word, width);
+                cur = truncate_str_logical(word, width);
             }
             continue;
         }
-        let cur_len = cur.chars().count();
+        let cur_len = crate::ui::bidi::display_width(&cur);
         if cur_len + 1 + wlen <= width {
             cur.push(' ');
             cur.push_str(word);
@@ -138,7 +151,7 @@ fn wrap_words_bounded(text: &str, width: usize, max_lines: usize) -> Vec<String>
             if wlen <= width {
                 cur.push_str(word);
             } else {
-                cur = truncate_str(word, width);
+                cur = truncate_str_logical(word, width);
             }
         } else {
             overflowed = true;
@@ -155,7 +168,7 @@ fn wrap_words_bounded(text: &str, width: usize, max_lines: usize) -> Vec<String>
                 let mut out = None;
                 while !trimmed_words.is_empty() {
                     let joined = trimmed_words.join(" ");
-                    if joined.chars().count() < width {
+                    if crate::ui::bidi::display_width(&joined) < width {
                         out = Some(format!("{joined}…"));
                         break;
                     }
@@ -163,10 +176,13 @@ fn wrap_words_bounded(text: &str, width: usize, max_lines: usize) -> Vec<String>
                 }
                 out
             };
-            *last = replacement.unwrap_or_else(|| truncate_str(last, width));
+            *last = replacement.unwrap_or_else(|| truncate_str_logical(last, width));
         }
     }
     lines
+        .into_iter()
+        .map(|l| crate::ui::bidi::shape_tui_line(&l))
+        .collect()
 }
 
 pub(crate) fn truncate_words_clean(text: &str, width: usize) -> String {

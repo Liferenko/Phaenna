@@ -87,9 +87,9 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] Subtitles in 90+ Languages with Searchable Dropdown: Watch any YouTube video in your preferred language using the new searchable language picker in Ad-Block & Subs (click or press '/'), with English set as the default and automatic local VTT translation whenever YouTube rate-limits auto-captions.",
-    "[FIXED] High CPU & Memory Usage During Long Sessions: Capped concurrent background yt-dlp/deno extractions with timeouts, properly cleaned up mpv child process trees on Unix, and stopped failing music tracks from looping endlessly.",
-    "[IMPROVED] Special Thanks to @phamTuan207: Huge appreciation to @phamTuan207 for reporting the yt-dlp process pile-up issue, pinpointing the root causes, and contributing the fix!",
+    "[FIXED] Hebrew, Arabic, Persian & Urdu RTL Text Rendering: Added full Unicode BiDi reordering and contextual Arabic letter shaping (including Lam-Alef ligatures) so right-to-left video titles, channel names, comments, and music tracks display naturally instead of backwards or disconnected.",
+    "[IMPROVED] Accurate CJK, Emoji & Multilingual Layout Widths: Switched UI wrapping, truncation, and marquee tickers to true terminal column widths so Japanese, Korean, Chinese, and emoji titles fit cleanly without overflowing cards.",
+    "[IMPROVED] Special Thanks to budget_confection498: Big thanks to budget_confection498 for spotting and reporting the backwards RTL video titles bug!",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

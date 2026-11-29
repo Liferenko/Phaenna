@@ -192,14 +192,10 @@ pub fn render_calendar_modal(frame: &mut Frame, state: &mut AppState) {
             let title_text = if sel {
                 marquee_window(&entry.video.title, title_w, state.ticker_step)
             } else {
-                entry.video.title.chars().take(title_w).collect::<String>()
+                crate::ui::bidi::truncate_to_width(&entry.video.title, title_w)
             };
-            let uploader_text: String = entry
-                .video
-                .display_uploader()
-                .chars()
-                .take(uploader_w)
-                .collect();
+            let uploader_text =
+                crate::ui::bidi::truncate_to_width(entry.video.display_uploader(), uploader_w);
 
             lines.push(Line::from(vec![
                 Span::styled(

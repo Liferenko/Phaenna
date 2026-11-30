@@ -2012,15 +2012,14 @@ pub fn parse_comment_timestamp_secs(text: &str) -> Option<f64> {
     None
 }
 
-fn trim_comment_text(s: &str, max_chars: usize) -> String {
-    let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = clean.chars().count();
-    if count <= max_chars {
-        clean
-    } else {
-        let head: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
+fn normalize_overlay_comment_text(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 fn overlay_node_json_value(
@@ -2063,7 +2062,7 @@ fn overlay_node_json_value(
         "parent_id": c.parent_id,
         "author": c.author,
         "published": c.published_text,
-        "text": trim_comment_text(&c.text, 280),
+        "text": normalize_overlay_comment_text(&c.text),
         "likes": c.like_count_text,
         "replies_count": c.reply_count,
         "replies_cont": c.replies_continuation,

@@ -87,17 +87,23 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[FIXED] Typing 'p' First in Search No Longer Auto-Plays a Video: Pressing '/' to search and starting a query with 'p' previously triggered video playback instead of typing the letter. The 'p' play shortcut now only fires when focus is in the search results list (while Ctrl+p still plays directly from the query box).",
-    "[IMPROVED] Cleaner Search Input Handling: Unbound Ctrl/Alt key combinations in the search overlay are now ignored instead of inserting stray characters into the search bar.",
-    "[IMPROVED] Special Thanks to Ba77yogurt: Huge thanks to Ba77yogurt for catching and reporting the '/' + 'p' search bug!",
+    "[FIXED] Full Comments Now Display Without Truncation: Removed the 4-line and 280-character cutoffs in the live video comment overlay so long comments and replies render completely instead of ending with '...'.",
+    "[IMPROVED] Preserved Multi-Paragraph Comment Formatting: Line breaks in comments are now kept intact when wrapping in the overlay, with expanded panel line capacity so longer discussions read naturally.",
 ];
 
-/// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).
+/// Formats a SemVer string like `"1.1.0"` into `"1.1"` while preserving non-zero patches like `"1.9.1"`.
 pub fn short_version_from(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches('v');
     let mut parts = trimmed.split('.');
-    match (parts.next(), parts.next()) {
-        (Some(maj), Some(min)) if !maj.is_empty() && !min.is_empty() => format!("{maj}.{min}"),
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(maj), Some(min), Some(patch))
+            if !maj.is_empty() && !min.is_empty() && !patch.is_empty() && patch != "0" =>
+        {
+            format!("{maj}.{min}.{patch}")
+        }
+        (Some(maj), Some(min), _) if !maj.is_empty() && !min.is_empty() => {
+            format!("{maj}.{min}")
+        }
         _ => trimmed.to_string(),
     }
 }

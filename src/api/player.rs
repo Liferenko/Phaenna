@@ -1548,33 +1548,36 @@ end
 
 local function wrap_lines(str, max_col)
     local out = {}
-    local clean = esc_ass(str or "")
-    if clean == "" then return out end
-    local rem = clean
-    while #rem > max_col do
-        local cut = max_col
-        for i = max_col, math.max(10, max_col - 16), -1 do
-            if string.sub(rem, i, i) == " " then
-                cut = i
-                break
+    local raw = tostring(str or ""):gsub("\r\n", "\n"):gsub("\r", "\n")
+    for para in (raw .. "\n"):gmatch("(.-)\n") do
+        local clean = esc_ass(para):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean ~= "" then
+            local rem = clean
+            while #rem > max_col do
+                local cut = max_col
+                for i = max_col, math.max(10, max_col - 16), -1 do
+                    if string.sub(rem, i, i) == " " then
+                        cut = i
+                        break
+                    end
+                end
+                local head = string.sub(rem, 1, cut):gsub("%s+$", "")
+                if head == "" then
+                    local bcut = max_col
+                    while bcut > 1 and string.byte(rem, bcut + 1) and string.byte(rem, bcut + 1) >= 0x80 and string.byte(rem, bcut + 1) < 0xC0 do
+                        bcut = bcut - 1
+                    end
+                    head = string.sub(rem, 1, bcut)
+                    rem = string.sub(rem, bcut + 1)
+                else
+                    rem = string.sub(rem, cut + 1):gsub("^%s+", "")
+                end
+                table.insert(out, head)
+            end
+            if #rem > 0 then
+                table.insert(out, rem)
             end
         end
-        local head = string.sub(rem, 1, cut):gsub("%s+$", "")
-        if head == "" then
-            head = string.sub(rem, 1, max_col)
-            rem = string.sub(rem, max_col + 1)
-        else
-            rem = string.sub(rem, cut + 1):gsub("^%s+", "")
-        end
-        table.insert(out, head)
-        if #out >= 4 then
-            if #rem > 0 then out[#out] = out[#out] .. "…" end
-            rem = ""
-            break
-        end
-    end
-    if #rem > 0 then
-        table.insert(out, rem)
     end
     return out
 end
@@ -1745,7 +1748,7 @@ local function render_chat_overlay()
     local x1 = x0 + panel_w
     local tx = x0 + 12
     local max_cols = (chat_style == "compact") and 43 or 48
-    local max_msg_lines = (chat_style == "compact") and 14 or 22
+    local max_msg_lines = (chat_style == "compact") and 24 or 34
 
     chat_panel_rect = { x0 = x0, y0 = 14, x1 = x1, y1 = 706 }
 

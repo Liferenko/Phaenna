@@ -87,9 +87,9 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[FIXED] Hebrew, Arabic, Persian & Urdu RTL Text Rendering: Added full Unicode BiDi reordering and contextual Arabic letter shaping (including Lam-Alef ligatures) so right-to-left video titles, channel names, comments, and music tracks display naturally instead of backwards or disconnected.",
-    "[IMPROVED] Accurate CJK, Emoji & Multilingual Layout Widths: Switched UI wrapping, truncation, and marquee tickers to true terminal column widths so Japanese, Korean, Chinese, and emoji titles fit cleanly without overflowing cards.",
-    "[IMPROVED] Special Thanks to budget_confection498: Big thanks to budget_confection498 for spotting and reporting the backwards RTL video titles bug!",
+    "[FIXED] Typing 'p' First in Search No Longer Auto-Plays a Video: Pressing '/' to search and starting a query with 'p' previously triggered video playback instead of typing the letter. The 'p' play shortcut now only fires when focus is in the search results list (while Ctrl+p still plays directly from the query box).",
+    "[IMPROVED] Cleaner Search Input Handling: Unbound Ctrl/Alt key combinations in the search overlay are now ignored instead of inserting stray characters into the search bar.",
+    "[IMPROVED] Special Thanks to Ba77yogurt: Huge thanks to Ba77yogurt for catching and reporting the '/' + 'p' search bug!",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into Phaenna's clean 2-number display format (`"1.1"`).

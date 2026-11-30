@@ -13269,7 +13269,7 @@ async fn handle_overlay_key(
             KeyCode::Char(' ') if state.search_focus == SearchFocus::Results => {
                 apply_search_hit(SearchHit::ActionPlay, state, pool, tx, client).await;
             }
-            KeyCode::Char('p') if state.search_query.is_empty() => {
+            KeyCode::Char('p') if state.search_focus == SearchFocus::Results => {
                 apply_search_hit(SearchHit::ActionPlay, state, pool, tx, client).await;
             }
             KeyCode::Backspace => {
@@ -13277,7 +13277,9 @@ async fn handle_overlay_key(
                 state.search_query.pop();
                 trigger_search_update(state, pool, tx, client, false).await;
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c)
+                if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 state.search_focus = SearchFocus::Query;
                 state.search_query.push(c);
                 trigger_search_update(state, pool, tx, client, false).await;

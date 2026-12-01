@@ -498,7 +498,7 @@ pub fn check_or_take_post_update_welcome_at(
     };
 
     if !state.pending_whats_new.is_empty() {
-        let notes = std::mem::take(&mut state.pending_whats_new);
+        let pending_notes = std::mem::take(&mut state.pending_whats_new);
         let label = state
             .updated_to_label
             .take()
@@ -508,6 +508,14 @@ pub fn check_or_take_post_update_welcome_at(
         if let Ok(json) = serde_json::to_string_pretty(&state) {
             let _ = std::fs::write(path, json);
         }
+        // Prefer the newly installed binary's curated release notes so the post-update
+        // popup always matches "What's New & Release Notes" even when the previous binary
+        // only saved a short auto-generated commit summary before restarting.
+        let notes = if !BUILTIN_CURRENT_RELEASE_NOTES.is_empty() {
+            default_current_release_notes()
+        } else {
+            pending_notes
+        };
         return Some((label, notes));
     }
 
@@ -646,7 +654,9 @@ fn clean_release_notes(body: Option<String>) -> Option<String> {
         .lines()
         .filter(|line| {
             let trimmed = line.trim();
-            !(trimmed.starts_with("<!-- phaenna-") && trimmed.ends_with("-->"))
+            !((trimmed.starts_with("<!-- phaenna-sha:")
+                || trimmed.starts_with("<!-- phaenna-ts:"))
+                && trimmed.ends_with("-->"))
         })
         .collect();
     let joined = cleaned.join("\n").trim().to_string();
@@ -1205,9 +1215,40 @@ mod tests {
         record_pending_post_update_welcome_at(&tmp, &info).unwrap();
         let welcome = check_or_take_post_update_welcome_at(&tmp, "1.0.0", "2222222").unwrap();
         assert_eq!(welcome.0, "main@2222222");
-        assert_eq!(welcome.1, notes);
+        assert_eq!(welcome.1, default_current_release_notes());
         // Consumed once so subsequent launch doesn't re-show unless upgraded again
         assert!(check_or_take_post_update_welcome_at(&tmp, "1.0.0", "2222222").is_none());
         let _ = std::fs::remove_file(&tmp);
+
+        // Curated notes markers survive clean_release_notes so evaluate_release_update
+        // extracts the exact curated notes without mixing in commit or PR lines.
+        let curated_body = "\
+<!-- phaenna-sha:abcdef1234567890abcdef1234567890abcdef12 -->
+<!-- phaenna-ts:2000 -->
+<!-- phaenna-notes-start -->
+- [FIXED] Smooth livestreams everywhere.
+- [NEW] Any-browser sign-in support.
+<!-- phaenna-notes-end -->
+
+Automated build for commit `abcdef1`: chore: release";
+        let release = GitHubRelease {
+            tag_name: "v9.9.9-rolling".to_string(),
+            name: Some("Phaenna v9.9.9".to_string()),
+            body: Some(curated_body.to_string()),
+            html_url: "https://github.com/abdullah-binmadhi/Phaenna/releases".to_string(),
+            assets: vec![ReleaseAsset {
+                name: target_asset_name().to_string(),
+                browser_download_url: "https://example.com/phaenna".to_string(),
+                size: 16_000_000,
+            }],
+        };
+        let evaluated = evaluate_release_update(release, "1.0.0", "unknown", 0).unwrap();
+        assert_eq!(
+            evaluated.simple_notes,
+            vec![
+                "[FIXED] Smooth livestreams everywhere.".to_string(),
+                "[NEW] Any-browser sign-in support.".to_string(),
+            ]
+        );
     }
 }

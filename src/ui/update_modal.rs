@@ -21,7 +21,7 @@ const AMBER: Color = Color::Rgb(251, 191, 36);
 const CORAL: Color = Color::Rgb(248, 113, 113);
 
 fn notes_for_info(info: &crate::services::updater::UpdateInfo) -> Vec<String> {
-    let mut notes = if !info.simple_notes.is_empty() {
+    let notes = if !info.simple_notes.is_empty() {
         info.simple_notes.clone()
     } else if let Some(ref raw) = info.release_notes {
         simplify_release_notes(raw)
@@ -29,28 +29,11 @@ fn notes_for_info(info: &crate::services::updater::UpdateInfo) -> Vec<String> {
         default_current_release_notes()
     };
 
-    if notes.len() < 6 {
-        for fallback in default_current_release_notes() {
-            if notes.len() >= 6 {
-                break;
-            }
-            let prefix = fallback
-                .split_once(':')
-                .map(|(head, _)| head.to_ascii_lowercase())
-                .unwrap_or_else(|| fallback.to_ascii_lowercase());
-            let already_present = notes.iter().any(|existing| {
-                let ex_prefix = existing
-                    .split_once(':')
-                    .map(|(head, _)| head.to_ascii_lowercase())
-                    .unwrap_or_else(|| existing.to_ascii_lowercase());
-                ex_prefix == prefix || existing.eq_ignore_ascii_case(&fallback)
-            });
-            if !already_present {
-                notes.push(fallback);
-            }
-        }
+    if notes.is_empty() {
+        default_current_release_notes()
+    } else {
+        notes
     }
-    notes
 }
 
 fn append_body_with_how_to_use(spans: &mut Vec<Span<'static>>, body: &str) {

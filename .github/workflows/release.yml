@@ -131,15 +131,45 @@ jobs:
         run: |
           (cd artifacts && sha256sum phaenna-* > SHA256SUMS.txt)
 
+      - name: generate release body
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_TS: ${{ steps.meta.outputs.commit_ts }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          COMMIT_MSG: ${{ steps.meta.outputs.commit_msg }}
+        run: |
+          python3 - <<'PY' > release_body.md
+          import os, re, json
+
+          src = open("src/services/updater.rs", encoding="utf-8").read()
+          m = re.search(
+              r"const\s+BUILTIN_CURRENT_RELEASE_NOTES\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];",
+              src,
+              re.S,
+          )
+          notes = []
+          if m:
+              for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1)):
+                  notes.append(json.loads(f'"{lit}"'))
+
+          print(f"<!-- phaenna-sha:{os.environ['COMMIT_SHA']} -->")
+          print(f"<!-- phaenna-ts:{os.environ['COMMIT_TS']} -->")
+          if notes:
+              print("<!-- phaenna-notes-start -->")
+              for note in notes:
+                  print(f"- {note}")
+              print("<!-- phaenna-notes-end -->")
+              print()
+          print(f"Automated build for commit `{os.environ['SHORT_SHA']}`: {os.environ['COMMIT_MSG']}")
+          PY
+
       - name: create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ${{ steps.meta.outputs.name }}
-          body: |
-            <!-- phaenna-sha:${{ github.sha }} -->
-            <!-- phaenna-ts:${{ steps.meta.outputs.commit_ts }} -->
-            Automated build for commit `${{ steps.meta.outputs.short_sha }}`: ${{ steps.meta.outputs.commit_msg }}
+          body_path: release_body.md
           files: artifacts/*
           draft: false
           make_latest: true

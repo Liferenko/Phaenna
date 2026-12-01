@@ -2613,7 +2613,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             opts.network_mode.network_timeout_secs()
         ));
         flags.push(
-            "stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3,http_persistent=1,multiple_requests=1"
+            "stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=3,http_persistent=1,multiple_requests=1"
                 .to_string(),
         );
     }

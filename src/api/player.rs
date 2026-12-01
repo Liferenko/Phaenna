@@ -2628,10 +2628,21 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             "network-timeout={}",
             opts.network_mode.network_timeout_secs()
         ));
+        // Do NOT set `reconnect_streamed=1` or `reconnect_at_eof=1` here:
+        // FFmpeg's HTTP protocol treats normal EOF at the end of each HLS live segment
+        // as a dropped streamed connection and enters exponential reconnect backoff,
+        // throttling live playback to ~230 KB/s regardless of network speed.
         flags.push(
-            "stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=3,http_persistent=1,multiple_requests=1"
+            "stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=3,reconnect_max_retries=5,multiple_requests=1"
                 .to_string(),
         );
+        if opts.is_live {
+            // HLS-demuxer-specific options: retry failed segments cleanly at the HLS layer
+            // instead of HTTP EOF reconnect, and keep persistent/pipelined connections active.
+            flags.push(
+                "demuxer-lavf-o=seg_max_retry=3,http_persistent=1,http_multiple=1".to_string(),
+            );
+        }
     }
 
     if use_live_pipeline {
@@ -3256,10 +3267,22 @@ mod tests {
         assert!(args.iter().any(|a| a == "--cache-pause-wait=1.2"));
         assert!(args.iter().any(|a| a == "--demuxer-readahead-secs=3"));
         assert!(args.iter().any(|a| a.contains("reconnect=1")));
+        assert!(args.iter().any(|a| a == "--stream-lavf-o=reconnect=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=3,reconnect_max_retries=5,multiple_requests=1"));
+        assert!(args.iter().any(|a| a == "--demuxer-lavf-o=seg_max_retry=3,http_persistent=1,http_multiple=1"));
+        assert!(!args.iter().any(|a| a.contains("reconnect_streamed")));
+        assert!(!args.iter().any(|a| a.contains("reconnect_at_eof")));
         assert!(args.iter().any(|a| a.starts_with("--scripts-append=")));
         assert!(!args.iter().any(|a| a.starts_with("--start=")));
         assert!(!args.iter().any(|a| a.starts_with("--glsl-shaders=")));
         assert!(!args.iter().any(|a| a.contains("audio-multistreams")));
+
+        // LiveStreamMode::Off still plays live HLS and must also avoid reconnect_streamed
+        // while keeping HLS demuxer segment retries & pipelining.
+        let mut live_off_opts = opts.clone();
+        live_off_opts.live_mode = LiveStreamMode::Off;
+        let live_off_args = build_mpv_args(&live_off_opts);
+        assert!(!live_off_args.iter().any(|a| a.contains("reconnect_streamed")));
+        assert!(live_off_args.iter().any(|a| a == "--demuxer-lavf-o=seg_max_retry=3,http_persistent=1,http_multiple=1"));
     }
 
     #[test]
@@ -3305,6 +3328,9 @@ mod tests {
 
         let wifi_args = build_mpv_args(&opts);
         assert!(wifi_args.iter().any(|a| a.contains("reconnect=1")));
+        assert!(!wifi_args.iter().any(|a| a.contains("reconnect_streamed")));
+        assert!(!wifi_args.iter().any(|a| a.contains("reconnect_at_eof")));
+        assert!(!wifi_args.iter().any(|a| a.starts_with("--demuxer-lavf-o=")));
         assert!(wifi_args.iter().any(|a| a == "--network-timeout=12"));
         assert!(wifi_args.iter().any(|a| a == "--cache-pause-wait=4.5"));
         assert!(wifi_args.iter().any(|a| a == "--demuxer-readahead-secs=120"));

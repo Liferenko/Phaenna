@@ -87,8 +87,10 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[FIXED] Full Comments Now Display Without Truncation: Removed the 4-line and 280-character cutoffs in the live video comment overlay so long comments and replies render completely instead of ending with '...'.",
-    "[IMPROVED] Preserved Multi-Paragraph Comment Formatting: Line breaks in comments are now kept intact when wrapping in the overlay, with expanded panel line capacity so longer discussions read naturally.",
+    "[FIXED] Smooth, Buffer-Free Livestreams: Fixed an issue that slowed livestreams down and caused constant buffering even on fast internet. Live broadcasts now stay smooth, responsive, and catch up effortlessly across every live profile.",
+    "[NEW] Sign In With Any Browser (No Chrome Required): You can now pick from 30+ browsers right inside the [L] Account Hub — including automatic isolated sign-in for Firefox, Zen, LibreWolf, Floorp, Waterfox, Chrome, Brave, Edge, Opera, Vivaldi, Arc, Helium, and more — plus a Custom Browser option for any newly released browser.",
+    "[NEW] Flexible Account Hub With 4 Clean Tabs: Rebuilt the [L] Account Hub into 4 uncluttered tabs — Accounts (with instant Guest Mode switching), Browser Popup, Cookie Import (with a simple 3-step guide + headless CLI import), and OAuth 2.0 Sign-In.",
+    "[IMPROVED] Special Thanks to phamTuan207 & pirate-boop: Huge thanks to phamTuan207 for tracking down and fixing the livestream buffering bug, and to pirate-boop for the thoughtful NixOS feedback that inspired our browser-independent sign-in system!",
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into `"1.1"` while preserving non-zero patches like `"1.9.1"`.

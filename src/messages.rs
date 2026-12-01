@@ -150,6 +150,10 @@ pub enum AppMessage {
     AuthPopupReady {
         launcher: String,
     },
+    AuthOAuthReady {
+        url: String,
+        opened_browser: bool,
+    },
     AuthSignedIn(GoogleAccountSession),
     AuthRefreshed(GoogleAccountSession),
     AuthFailed(String),

@@ -21,7 +21,7 @@ use crate::api::innertube::{
 };
 use crate::api::player::{
     build_karaoke_audio_filter_chain, build_mpv_audio_filter_chain, build_music_audio_filter_chain,
-    classify_player_crash_stderr, detect_dependencies, ipc_socket_path,
+    cached_dependencies, classify_player_crash_stderr, detect_dependencies, ipc_socket_path,
     register_owned_player_process, spawn_player, terminate_owned_player_processes,
     unregister_owned_player_process, youtube_watch_url, KaraokeAudioDsp, PlayOptions,
 };
@@ -67,8 +67,10 @@ use crate::db::user::{
 };
 use crate::messages::AppMessage;
 use crate::services::auth::{
-    now_unix_secs, refresh_session_token, resolve_oauth_client, run_browser_popup_google_signin,
-    LoginStep,
+    cached_browser_catalog, import_cookies_from_file, now_unix_secs, open_url_in_specific_browser,
+    refresh_session_token, resolve_oauth_client, run_browser_popup_google_signin_for,
+    run_oauth_pkce_signin, AuthVault, BrowserSignInEngine, LoginStep, LoginTab,
+    GOOGLE_YOUTUBE_SERVICE_LOGIN_URL,
 };
 use crate::services::calendar::{bucket_videos_by_week, compute_week_bounds};
 use crate::services::cast::{discover_devices, resolve_tv_stream_url, start_casting};
@@ -154,6 +156,10 @@ struct Cli {
     #[arg(long)]
     cookies: Option<PathBuf>,
 
+    /// Import a Netscape cookies.txt file into Phaenna's isolated auth.json vault (0600) and exit
+    #[arg(long, value_name = "PATH")]
+    import_cookies: Option<PathBuf>,
+
     /// Disable launching the LAN Mobile Companion Remote server
     #[arg(long)]
     no_remote: bool,
@@ -189,6 +195,45 @@ async fn main() -> anyhow::Result<()> {
         cfg.remote.enabled = false;
     }
 
+    if let Some(ref import_path) = cli.import_cookies {
+        let client = reqwest::Client::new();
+        let raw_str = import_path.to_string_lossy();
+        match import_cookies_from_file(&client, &raw_str).await {
+            Ok(session) => {
+                let vpath = Config::auth_vault_path()?;
+                let mut vault = AuthVault::load_or_default(&vpath);
+                let display = session.display_name.clone();
+                let handle = session.channel_handle.clone().unwrap_or_default();
+                let email = session.email.clone();
+                let caps = session.capabilities();
+                vault.upsert_session(session);
+                vault.save_to_path(&vpath)?;
+                if let Ok(cpath) = cfg.cookies_path() {
+                    let _ = vault.sync_isolated_cookie_jar(&cpath);
+                }
+                let handle_suffix = if handle.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({handle})")
+                };
+                println!("Imported Google/YouTube session into {}", vpath.display());
+                println!("  Account  : {display}{handle_suffix} <{email}>");
+                println!("  Method   : Imported Cookies (Isolated Vault · mode 0600)");
+                println!(
+                    "  Access   : InnerTube={} · YTMusic={} · yt-dlp={}",
+                    if caps.innertube_cookies { "yes" } else { "no" },
+                    if caps.ytmusic_auth { "yes" } else { "no" },
+                    if caps.ytdlp_cookies { "yes" } else { "no" },
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Cookie import failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     if let Some(cmd) = cli.command {
         match cmd {
             Commands::Doctor => {
@@ -212,8 +257,8 @@ async fn main() -> anyhow::Result<()> {
                 println!(
                     "  Sign-In  : {}",
                     match d.popup_browser {
-                        Some(b) => format!("READY ({b})"),
-                        None => "MISSING (install Chromium, Chrome, Brave, or Edge for [L] Google Sign-In)".to_string(),
+                        Some(b) => format!("READY ({b} Popup + Cookie Import + OAuth PKCE)"),
+                        None => "READY (Cookie Import + OAuth PKCE; install Firefox or Chromium for Popup)".to_string(),
                     }
                 );
                 return Ok(());
@@ -2354,12 +2399,28 @@ async fn handle_app_message(
                 "Opened Google Sign-In in {launcher} — complete login to connect"
             ));
         }
+        AppMessage::AuthOAuthReady {
+            url,
+            opened_browser,
+        } => {
+            state.login_ui.oauth_auth_url = Some(url);
+            state.login_ui.status_banner = Some(if opened_browser {
+                "Opened OAuth 2.0 PKCE in your default browser — waiting for loopback callback..."
+                    .into()
+            } else {
+                "Could not auto-open browser — copy the URL above into any browser to finish OAuth."
+                    .into()
+            });
+        }
         AppMessage::AuthSignedIn(session) => {
             let label = format!("Signed in as {} ({})", session.display_name, session.email);
             state.auth_vault.upsert_session(session);
             persist_auth_vault_and_cookies(state, pool).await;
             state.login_ui.reset_transient();
             state.login_ui.step = LoginStep::Hub;
+            state.login_ui.tab = LoginTab::Accounts;
+            state.login_ui.cookie_path_input.clear();
+            state.login_ui.cookie_input_focused = false;
             state.login_ui.error_banner = None;
             state.login_ui.status_banner = Some(label.clone());
             state.show_toast(format!("{label} · Refreshing YouTube shelves..."));
@@ -6086,9 +6147,7 @@ async fn handle_music_key_event(
             }
         }
         KeyCode::Char('L') => {
-            state.login_ui.step = LoginStep::Hub;
-            state.login_ui.error_banner = None;
-            state.overlay = ActiveOverlay::Login;
+            open_login_modal(state);
         }
         KeyCode::Char('p') => state.overlay = ActiveOverlay::PlayOptions,
         KeyCode::Char('T') => {
@@ -6842,9 +6901,7 @@ async fn apply_help_hit(hit: HelpHit, state: &mut AppState, pool: &SqlitePool) {
             state.overlay = ActiveOverlay::Calendar;
         }
         HelpHit::OpenLogin => {
-            state.login_ui.step = LoginStep::Hub;
-            state.login_ui.error_banner = None;
-            state.overlay = ActiveOverlay::Login;
+            open_login_modal(state);
         }
         HelpHit::CycleTheme => {
             state.config.theme_index = (state.config.theme_index + 1) % ui::theme::THEMES.len();
@@ -7185,9 +7242,7 @@ async fn execute_hub_action(
             });
         }
         HubActionId::GoogleAccountHub => {
-            state.login_ui.step = LoginStep::Hub;
-            state.login_ui.error_banner = None;
-            state.overlay = ActiveOverlay::Login;
+            open_login_modal(state);
         }
         HubActionId::UploadRadar => {
             state.sync_calendar_tz(pool).await;
@@ -11245,9 +11300,7 @@ async fn handle_mouse_event(
             };
             if mouse.row == top_area.y {
                 if state.top_account_hitbox.is_some_and(in_rect) {
-                    state.login_ui.step = LoginStep::Hub;
-                    state.login_ui.error_banner = None;
-                    state.overlay = ActiveOverlay::Login;
+                    open_login_modal(state);
                     return true;
                 }
                 if state.top_whats_new_hitbox.is_some_and(in_rect) {
@@ -12152,9 +12205,7 @@ async fn handle_key_event(
             state.overlay = ActiveOverlay::Settings;
         }
         KeyCode::Char('L') => {
-            state.login_ui.step = LoginStep::Hub;
-            state.login_ui.error_banner = None;
-            state.overlay = ActiveOverlay::Login;
+            open_login_modal(state);
         }
         KeyCode::Char('f') => state.overlay = ActiveOverlay::Filter,
         KeyCode::Char('p') => state.overlay = ActiveOverlay::PlayOptions,
@@ -13840,6 +13891,14 @@ async fn handle_overlay_key(
     }
 }
 
+fn open_login_modal(state: &mut AppState) {
+    let has_popup_browser = cached_dependencies().popup_browser.is_some();
+    state
+        .login_ui
+        .open_for_state(state.auth_vault.is_authenticated(), has_popup_browser);
+    state.overlay = ActiveOverlay::Login;
+}
+
 async fn persist_auth_vault_and_cookies(state: &AppState, pool: &SqlitePool) {
     if let Ok(vpath) = Config::auth_vault_path() {
         let _ = state.auth_vault.save_to_path(&vpath);
@@ -13849,6 +13908,10 @@ async fn persist_auth_vault_and_cookies(state: &AppState, pool: &SqlitePool) {
     }
     if let Some(active) = state.auth_vault.active_account() {
         let _ = upsert_account(pool, &active.to_account_row(true)).await;
+    } else {
+        let _ = sqlx::query("UPDATE accounts SET is_active = 0")
+            .execute(pool)
+            .await;
     }
 }
 
@@ -13857,12 +13920,56 @@ fn start_browser_popup_signin(
     tx: &mpsc::Sender<AppMessage>,
     client: &reqwest::Client,
 ) {
+    let catalog = cached_browser_catalog();
+    let idx = state
+        .login_ui
+        .browser_selected_idx
+        .min(catalog.len().saturating_sub(1));
+    let selected = catalog[idx].clone();
+
+    if selected.engine == BrowserSignInEngine::ExternalBrowserHelper {
+        state.login_ui.browser_dropdown_open = false;
+        state.login_ui.error_banner = None;
+        state.login_ui.cookie_browser_hint = selected.ytdlp_hint.map(str::to_string);
+        match open_url_in_specific_browser(&selected, GOOGLE_YOUTUBE_SERVICE_LOGIN_URL) {
+            Ok(msg) => {
+                state.login_ui.tab = LoginTab::CookieImport;
+                state.login_ui.guide_scroll = 0;
+                state.login_ui.status_banner = Some(msg);
+            }
+            Err(err) => {
+                state.login_ui.tab = LoginTab::CookieImport;
+                state.login_ui.guide_scroll = 0;
+                state.login_ui.error_banner = Some(err);
+            }
+        }
+        return;
+    }
+
+    let custom_bin = if selected.engine == BrowserSignInEngine::CustomBinary {
+        let trimmed = state.login_ui.custom_browser_input.trim().to_string();
+        if trimmed.is_empty() {
+            state.login_ui.custom_browser_focused = true;
+            state.login_ui.error_banner = Some(
+                "Type a Chromium-based browser command name or executable path first, then press [Enter]."
+                    .into(),
+            );
+            return;
+        }
+        Some(trimmed)
+    } else {
+        None
+    };
+
     state.login_ui.reset_transient();
     state.login_ui.error_banner = None;
     state.login_ui.busy = true;
+    state.login_ui.tab = LoginTab::BrowserPopup;
     state.login_ui.step = LoginStep::AwaitingBrowserPopup;
-    state.login_ui.status_banner =
-        Some("Launching isolated Google Sign-In browser popup...".into());
+    state.login_ui.status_banner = Some(format!(
+        "Launching isolated Google Sign-In popup via {}...",
+        custom_bin.as_deref().unwrap_or(selected.name)
+    ));
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     state.login_ui.cancel_tx = Some(cancel_tx);
@@ -13871,8 +13978,96 @@ fn start_browser_popup_signin(
     let tx_clone = tx.clone();
     tokio::spawn(async move {
         let tx_status = tx_clone.clone();
-        let res = run_browser_popup_google_signin(c_clone, cancel_rx, move |launcher| {
-            let _ = tx_status.try_send(AppMessage::AuthPopupReady { launcher });
+        let res = run_browser_popup_google_signin_for(
+            c_clone,
+            selected,
+            custom_bin,
+            cancel_rx,
+            move |launcher| {
+                let _ = tx_status.try_send(AppMessage::AuthPopupReady { launcher });
+            },
+        )
+        .await;
+        match res {
+            Ok(session) => {
+                let _ = tx_clone.send(AppMessage::AuthSignedIn(session)).await;
+            }
+            Err(e) if e != "Sign-in cancelled" => {
+                let _ = tx_clone.send(AppMessage::AuthFailed(e)).await;
+            }
+            Err(_) => {}
+        }
+    });
+}
+
+fn start_cookie_import_signin(
+    state: &mut AppState,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    if state.login_ui.busy {
+        return;
+    }
+    let raw_path = state.login_ui.cookie_path_input.trim().to_string();
+    if raw_path.is_empty() {
+        state.login_ui.cookie_input_focused = true;
+        state.login_ui.error_banner =
+            Some("Enter a path to your exported Netscape cookies.txt file first.".into());
+        return;
+    }
+    state.login_ui.reset_transient();
+    state.login_ui.cookie_input_focused = false;
+    state.login_ui.error_banner = None;
+    state.login_ui.busy = true;
+    state.login_ui.status_banner = Some(format!("Importing cookies from {raw_path}..."));
+
+    let c_clone = client.clone();
+    let tx_clone = tx.clone();
+    tokio::spawn(async move {
+        match import_cookies_from_file(&c_clone, &raw_path).await {
+            Ok(session) => {
+                let _ = tx_clone.send(AppMessage::AuthSignedIn(session)).await;
+            }
+            Err(e) => {
+                let _ = tx_clone.send(AppMessage::AuthFailed(e)).await;
+            }
+        }
+    });
+}
+
+fn start_oauth_pkce_signin(
+    state: &mut AppState,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    let Some(creds) = resolve_oauth_client(&state.config.google_oauth) else {
+        state.login_ui.error_banner = Some(
+            "OAuth client not configured. Set [google_oauth] client_id in config.toml or PHAENNA_GOOGLE_CLIENT_ID."
+                .into(),
+        );
+        return;
+    };
+
+    state.login_ui.reset_transient();
+    state.login_ui.error_banner = None;
+    state.login_ui.busy = true;
+    state.login_ui.tab = LoginTab::OAuthPkce;
+    state.login_ui.step = LoginStep::AwaitingOAuthPkce;
+    state.login_ui.status_banner =
+        Some("Starting local OAuth 2.0 PKCE loopback server...".into());
+
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    state.login_ui.cancel_tx = Some(cancel_tx);
+
+    let c_clone = client.clone();
+    let tx_clone = tx.clone();
+    tokio::spawn(async move {
+        let tx_status = tx_clone.clone();
+        let res = run_oauth_pkce_signin(c_clone, creds, cancel_rx, move |url, opened_browser| {
+            let _ = tx_status.try_send(AppMessage::AuthOAuthReady {
+                url,
+                opened_browser,
+            });
         })
         .await;
         match res {
@@ -13889,74 +14084,358 @@ fn start_browser_popup_signin(
 
 async fn handle_login_overlay_key(
     code: KeyCode,
-    _modifiers: KeyModifiers,
+    modifiers: KeyModifiers,
     state: &mut AppState,
     pool: &SqlitePool,
     tx: &mpsc::Sender<AppMessage>,
     client: &reqwest::Client,
 ) {
     match state.login_ui.step {
-        LoginStep::Hub => match code {
-            KeyCode::Esc | KeyCode::Char('L') => {
-                state.login_ui.reset_transient();
-                state.overlay = ActiveOverlay::None;
+        LoginStep::Hub => {
+            // 1. Open Browser Selector Dropdown inside [2] Browser Popup
+            if state.login_ui.tab == LoginTab::BrowserPopup && state.login_ui.browser_dropdown_open
+            {
+                let total = cached_browser_catalog().len();
+                let last = total.saturating_sub(1);
+                match code {
+                    KeyCode::Esc => {
+                        state.login_ui.browser_dropdown_open = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.login_ui.browser_dropdown_cursor =
+                            state.login_ui.browser_dropdown_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.login_ui.browser_dropdown_cursor =
+                            (state.login_ui.browser_dropdown_cursor + 1).min(last);
+                    }
+                    KeyCode::PageUp => {
+                        state.login_ui.browser_dropdown_cursor =
+                            state.login_ui.browser_dropdown_cursor.saturating_sub(8);
+                    }
+                    KeyCode::PageDown => {
+                        state.login_ui.browser_dropdown_cursor =
+                            (state.login_ui.browser_dropdown_cursor + 8).min(last);
+                    }
+                    KeyCode::Home => {
+                        state.login_ui.browser_dropdown_cursor = 0;
+                    }
+                    KeyCode::End => {
+                        state.login_ui.browser_dropdown_cursor = last;
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        let picked = state.login_ui.browser_dropdown_cursor.min(last);
+                        state.login_ui.browser_selected_idx = picked;
+                        state.login_ui.browser_dropdown_open = false;
+                        state.login_ui.error_banner = None;
+                        if let Some(entry) = cached_browser_catalog().get(picked) {
+                            state.login_ui.status_banner =
+                                Some(format!("Selected browser: {}", entry.name));
+                            if entry.engine == BrowserSignInEngine::CustomBinary
+                                && state.login_ui.custom_browser_input.trim().is_empty()
+                            {
+                                state.login_ui.custom_browser_focused = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return;
             }
-            KeyCode::Char('+') | KeyCode::Char('a') | KeyCode::Char('1') => {
-                start_browser_popup_signin(state, tx, client);
+
+            // 2. Custom Browser Path typing mode inside [2] Browser Popup
+            if state.login_ui.tab == LoginTab::BrowserPopup && state.login_ui.custom_browser_focused
+            {
+                match code {
+                    KeyCode::Esc => {
+                        state.login_ui.custom_browser_focused = false;
+                    }
+                    KeyCode::Enter => {
+                        state.login_ui.custom_browser_focused = false;
+                        start_browser_popup_signin(state, tx, client);
+                    }
+                    KeyCode::Backspace => {
+                        state.login_ui.custom_browser_input.pop();
+                    }
+                    KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                        state.login_ui.custom_browser_input.clear();
+                    }
+                    KeyCode::Tab => {
+                        state.login_ui.custom_browser_focused = false;
+                        state.login_ui.tab = state.login_ui.tab.next();
+                        state.login_ui.guide_scroll = 0;
+                        state.login_ui.error_banner = None;
+                    }
+                    KeyCode::BackTab => {
+                        state.login_ui.custom_browser_focused = false;
+                        state.login_ui.tab = state.login_ui.tab.prev();
+                        state.login_ui.guide_scroll = 0;
+                        state.login_ui.error_banner = None;
+                    }
+                    KeyCode::Char(c)
+                        if !modifiers.contains(KeyModifiers::CONTROL)
+                            && !modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        state.login_ui.custom_browser_input.push(c);
+                        state.login_ui.error_banner = None;
+                    }
+                    _ => {}
+                }
+                return;
             }
-            KeyCode::Enter if !state.auth_vault.is_authenticated() => {
-                start_browser_popup_signin(state, tx, client);
+
+            // 3. Dedicated text-input mode inside [3] Cookie Import
+            if state.login_ui.tab == LoginTab::CookieImport && state.login_ui.cookie_input_focused {
+                match code {
+                    KeyCode::Esc => {
+                        state.login_ui.cookie_input_focused = false;
+                    }
+                    KeyCode::Enter => {
+                        start_cookie_import_signin(state, tx, client);
+                    }
+                    KeyCode::Backspace => {
+                        state.login_ui.cookie_path_input.pop();
+                    }
+                    KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                        state.login_ui.cookie_path_input.clear();
+                    }
+                    KeyCode::Tab => {
+                        state.login_ui.cookie_input_focused = false;
+                        state.login_ui.tab = state.login_ui.tab.next();
+                        state.login_ui.guide_scroll = 0;
+                        state.login_ui.error_banner = None;
+                    }
+                    KeyCode::BackTab => {
+                        state.login_ui.cookie_input_focused = false;
+                        state.login_ui.tab = state.login_ui.tab.prev();
+                        state.login_ui.guide_scroll = 0;
+                        state.login_ui.error_banner = None;
+                    }
+                    KeyCode::Char(c)
+                        if !modifiers.contains(KeyModifiers::CONTROL)
+                            && !modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        state.login_ui.cookie_path_input.push(c);
+                        state.login_ui.error_banner = None;
+                    }
+                    _ => {}
+                }
+                return;
             }
-            KeyCode::Char('r') if state.auth_vault.is_authenticated() => {
-                trigger_swr_feed_refreshes(state, pool, tx, client, true);
-                state.show_toast("Refreshing personalized YouTube shelves...");
+
+            // Global modal & tab navigation keys
+            match code {
+                KeyCode::Esc | KeyCode::Char('L') => {
+                    state.login_ui.reset_transient();
+                    state.overlay = ActiveOverlay::None;
+                    return;
+                }
+                KeyCode::Tab | KeyCode::Right => {
+                    state.login_ui.tab = state.login_ui.tab.next();
+                    state.login_ui.guide_scroll = 0;
+                    state.login_ui.error_banner = None;
+                    return;
+                }
+                KeyCode::BackTab | KeyCode::Left => {
+                    state.login_ui.tab = state.login_ui.tab.prev();
+                    state.login_ui.guide_scroll = 0;
+                    state.login_ui.error_banner = None;
+                    return;
+                }
+                KeyCode::Char('1') => {
+                    state.login_ui.tab = LoginTab::Accounts;
+                    state.login_ui.guide_scroll = 0;
+                    state.login_ui.error_banner = None;
+                    return;
+                }
+                KeyCode::Char('2') => {
+                    state.login_ui.tab = LoginTab::BrowserPopup;
+                    state.login_ui.guide_scroll = 0;
+                    state.login_ui.error_banner = None;
+                    return;
+                }
+                KeyCode::Char('3') => {
+                    state.login_ui.tab = LoginTab::CookieImport;
+                    state.login_ui.guide_scroll = 0;
+                    state.login_ui.error_banner = None;
+                    return;
+                }
+                KeyCode::Char('4') => {
+                    state.login_ui.tab = LoginTab::OAuthPkce;
+                    state.login_ui.guide_scroll = 0;
+                    state.login_ui.error_banner = None;
+                    return;
+                }
+                _ => {}
             }
-            KeyCode::Up | KeyCode::Char('k') if !state.auth_vault.accounts.is_empty() => {
-                state.login_ui.account_cursor = state.login_ui.account_cursor.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') if !state.auth_vault.accounts.is_empty() => {
-                let max = state.auth_vault.accounts.len().saturating_sub(1);
-                state.login_ui.account_cursor = (state.login_ui.account_cursor + 1).min(max);
-            }
-            KeyCode::Enter if state.auth_vault.is_authenticated() => {
-                let idx = state
-                    .login_ui
-                    .account_cursor
-                    .min(state.auth_vault.accounts.len().saturating_sub(1));
-                if let Some(acct) = state.auth_vault.accounts.get(idx).cloned() {
-                    if state.auth_vault.set_active(&acct.account_id) {
-                        let _ = set_active_account(pool, &acct.account_id).await;
-                        persist_auth_vault_and_cookies(state, pool).await;
-                        state.login_ui.status_banner =
-                            Some(format!("Switched active account to {}", acct.email));
+
+            // Per-tab actions
+            match state.login_ui.tab {
+                LoginTab::Accounts => match code {
+                    KeyCode::Char('+') | KeyCode::Char('a') => {
+                        state.login_ui.tab = if cached_dependencies().popup_browser.is_some() {
+                            LoginTab::BrowserPopup
+                        } else {
+                            LoginTab::CookieImport
+                        };
+                        state.login_ui.guide_scroll = 0;
+                        state.login_ui.error_banner = None;
+                    }
+                    KeyCode::Char('g') => {
+                        if state.auth_vault.is_authenticated() {
+                            state.auth_vault.switch_to_guest();
+                            persist_auth_vault_and_cookies(state, pool).await;
+                            trigger_swr_feed_refreshes(state, pool, tx, client, true);
+                            state.login_ui.status_banner = Some(
+                                "Switched to Guest Mode (saved accounts preserved in vault)".into(),
+                            );
+                            state.show_toast("Guest Mode active — saved accounts kept");
+                        } else {
+                            state.login_ui.status_banner =
+                                Some("Already browsing in Guest Mode".into());
+                        }
+                    }
+                    KeyCode::Char('r') if state.auth_vault.is_authenticated() => {
                         trigger_swr_feed_refreshes(state, pool, tx, client, true);
+                        state.show_toast("Refreshing personalized YouTube shelves...");
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if !state.auth_vault.accounts.is_empty() => {
+                        state.login_ui.account_cursor =
+                            state.login_ui.account_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') if !state.auth_vault.accounts.is_empty() => {
+                        let max = state.auth_vault.accounts.len().saturating_sub(1);
+                        state.login_ui.account_cursor =
+                            (state.login_ui.account_cursor + 1).min(max);
+                    }
+                    KeyCode::Enter if !state.auth_vault.accounts.is_empty() => {
+                        let idx = state
+                            .login_ui
+                            .account_cursor
+                            .min(state.auth_vault.accounts.len().saturating_sub(1));
+                        if let Some(acct) = state.auth_vault.accounts.get(idx).cloned() {
+                            if state.auth_vault.set_active(&acct.account_id) {
+                                let _ = set_active_account(pool, &acct.account_id).await;
+                                persist_auth_vault_and_cookies(state, pool).await;
+                                state.login_ui.status_banner =
+                                    Some(format!("Switched active account to {}", acct.email));
+                                trigger_swr_feed_refreshes(state, pool, tx, client, true);
+                            }
+                        }
+                    }
+                    KeyCode::Char('x') | KeyCode::Char('d')
+                        if !state.auth_vault.accounts.is_empty() =>
+                    {
+                        let idx = state
+                            .login_ui
+                            .account_cursor
+                            .min(state.auth_vault.accounts.len().saturating_sub(1));
+                        if let Some(acct) = state.auth_vault.accounts.get(idx).cloned() {
+                            state.auth_vault.remove_account(&acct.account_id);
+                            let _ = delete_account(pool, &acct.account_id).await;
+                            state.login_ui.account_cursor = state
+                                .login_ui
+                                .account_cursor
+                                .min(state.auth_vault.accounts.len().saturating_sub(1));
+                            persist_auth_vault_and_cookies(state, pool).await;
+                            state.login_ui.status_banner = Some(format!(
+                                "Signed out and purged credentials for {}",
+                                acct.email
+                            ));
+                            state.show_toast("Signed out & wiped Phaenna vault entry");
+                        }
+                    }
+                    _ => {}
+                },
+                LoginTab::BrowserPopup => {
+                    let total = cached_browser_catalog().len();
+                    let last = total.saturating_sub(1);
+                    match code {
+                        KeyCode::Char(' ') | KeyCode::Char('b') => {
+                            state.login_ui.browser_dropdown_cursor =
+                                state.login_ui.browser_selected_idx.min(last);
+                            state.login_ui.browser_dropdown_open = true;
+                            state.login_ui.error_banner = None;
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            state.login_ui.browser_selected_idx =
+                                state.login_ui.browser_selected_idx.saturating_sub(1);
+                            state.login_ui.error_banner = None;
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            state.login_ui.browser_selected_idx =
+                                (state.login_ui.browser_selected_idx + 1).min(last);
+                            state.login_ui.error_banner = None;
+                        }
+                        KeyCode::Char('i') => {
+                            if let Some(entry) = cached_browser_catalog()
+                                .get(state.login_ui.browser_selected_idx.min(last))
+                            {
+                                if entry.engine == BrowserSignInEngine::CustomBinary {
+                                    state.login_ui.custom_browser_focused = true;
+                                    state.login_ui.error_banner = None;
+                                }
+                            }
+                        }
+                        KeyCode::Enter => {
+                            start_browser_popup_signin(state, tx, client);
+                        }
+                        _ => {}
                     }
                 }
+                LoginTab::CookieImport => match code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.login_ui.guide_scroll =
+                            state.login_ui.guide_scroll.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.login_ui.guide_scroll =
+                            (state.login_ui.guide_scroll + 1).min(18);
+                    }
+                    KeyCode::Char('i') => {
+                        state.login_ui.cookie_input_focused = true;
+                        state.login_ui.error_banner = None;
+                    }
+                    KeyCode::Char(c @ ('/' | '~' | '.')) => {
+                        state.login_ui.cookie_input_focused = true;
+                        state.login_ui.cookie_path_input.push(c);
+                        state.login_ui.error_banner = None;
+                    }
+                    KeyCode::Enter => {
+                        if state.login_ui.cookie_path_input.trim().is_empty() {
+                            state.login_ui.cookie_input_focused = true;
+                            state.login_ui.error_banner = None;
+                        } else {
+                            start_cookie_import_signin(state, tx, client);
+                        }
+                    }
+                    _ => {}
+                },
+                LoginTab::OAuthPkce => match code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.login_ui.guide_scroll =
+                            state.login_ui.guide_scroll.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.login_ui.guide_scroll =
+                            (state.login_ui.guide_scroll + 1).min(20);
+                    }
+                    KeyCode::Enter => {
+                        start_oauth_pkce_signin(state, tx, client);
+                    }
+                    _ => {}
+                },
             }
-            KeyCode::Char('x') | KeyCode::Char('d') if state.auth_vault.is_authenticated() => {
-                let idx = state
-                    .login_ui
-                    .account_cursor
-                    .min(state.auth_vault.accounts.len().saturating_sub(1));
-                if let Some(acct) = state.auth_vault.accounts.get(idx).cloned() {
-                    state.auth_vault.remove_account(&acct.account_id);
-                    let _ = delete_account(pool, &acct.account_id).await;
-                    state.login_ui.account_cursor = state
-                        .login_ui
-                        .account_cursor
-                        .min(state.auth_vault.accounts.len().saturating_sub(1));
-                    persist_auth_vault_and_cookies(state, pool).await;
-                    state.login_ui.status_banner =
-                        Some(format!("Signed out and purged credentials for {}", acct.email));
-                    state.show_toast("Signed out & wiped Phaenna vault entry");
-                }
-            }
-            _ => {}
-        },
-        LoginStep::AwaitingBrowserPopup => match code {
+        }
+        LoginStep::AwaitingBrowserPopup | LoginStep::AwaitingOAuthPkce => match code {
             KeyCode::Esc => {
+                let was_oauth = state.login_ui.step == LoginStep::AwaitingOAuthPkce;
                 state.login_ui.back_to_hub();
-                state.login_ui.status_banner = Some("Browser sign-in cancelled".into());
+                state.login_ui.status_banner = Some(if was_oauth {
+                    "OAuth PKCE sign-in cancelled".into()
+                } else {
+                    "Browser sign-in cancelled".into()
+                });
             }
             KeyCode::Char('L') => {
                 state.login_ui.back_to_hub();

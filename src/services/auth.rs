@@ -1,25 +1,36 @@
-//! Isolated Google Browser-Popup Sign-In, `auth.json` (`0600`) multi-account vault,
-//! and InnerTube `SAPISIDHASH` signing — zero daily-browser SQLite scraping.
+//! Modular Google Authentication Backends (Browser Popup CDP, Manual Netscape Cookie Import,
+//! OAuth 2.0 PKCE, and Guest Mode), `auth.json` (`0600`) multi-account vault,
+//! capability reporting, and InnerTube `SAPISIDHASH` signing — zero daily-browser SQLite scraping.
 
 use crate::api::player::find_binary;
 use crate::config::GoogleOAuthConfig;
 use crate::db::AccountRow;
 use crate::error::{AppError, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
+use rand::RngCore;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 pub const GOOGLE_YOUTUBE_SERVICE_LOGIN_URL: &str =
     "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F";
 
+pub const GOOGLE_OAUTH_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+pub const GOOGLE_USERINFO_ENDPOINT: &str = "https://www.googleapis.com/oauth2/v3/userinfo";
+pub const GOOGLE_YOUTUBE_OAUTH_SCOPE: &str =
+    "openid email profile https://www.googleapis.com/auth/youtube";
 pub const PHAENNA_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -38,6 +49,7 @@ pub enum AuthKind {
     OAuthDevice,
     OAuthPkce,
     FirstParty,
+    CookieImport,
 }
 
 impl AuthKind {
@@ -46,6 +58,7 @@ impl AuthKind {
             Self::OAuthDevice => "oauth_device",
             Self::OAuthPkce => "oauth_pkce",
             Self::FirstParty => "first_party",
+            Self::CookieImport => "cookie_import",
         }
     }
 
@@ -54,7 +67,45 @@ impl AuthKind {
             Self::OAuthDevice => "Google Device Code (Auto-Refresh)",
             Self::OAuthPkce => "Google OAuth2 PKCE (Auto-Refresh)",
             Self::FirstParty => "Browser Popup Session (Isolated Vault)",
+            Self::CookieImport => "Imported Cookies (Isolated Vault)",
         }
+    }
+
+    pub const fn short_badge(self) -> &'static str {
+        match self {
+            Self::OAuthDevice => "OAUTH-DEV",
+            Self::OAuthPkce => "OAUTH-PKCE",
+            Self::FirstParty => "POPUP",
+            Self::CookieImport => "COOKIES",
+        }
+    }
+}
+
+/// Explicit capability matrix exposed by an authentication session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AuthCapabilities {
+    /// Full `SAPISIDHASH` + cookie signing for InnerTube (Home, Subs, History, Watch Later, Comments).
+    pub innertube_cookies: bool,
+    /// Authenticated YouTube Music library, likes & playlist sync.
+    pub ytmusic_auth: bool,
+    /// Isolated Netscape `session_cookies.txt` for `yt-dlp` / `mpv` playback.
+    pub ytdlp_cookies: bool,
+    /// Google OAuth 2.0 Bearer token for YouTube Data API v3 endpoints.
+    pub data_api_oauth: bool,
+    /// Automatic background access-token refresh via `refresh_token`.
+    pub auto_refresh: bool,
+}
+
+impl AuthCapabilities {
+    /// Human-readable capability pills `(label, supported)` for UI display.
+    pub fn summary_pills(self) -> Vec<(&'static str, bool)> {
+        vec![
+            ("InnerTube", self.innertube_cookies),
+            ("YTMusic", self.ytmusic_auth),
+            ("yt-dlp", self.ytdlp_cookies),
+            ("Data API", self.data_api_oauth),
+            ("Auto-Refresh", self.auto_refresh),
+        ]
     }
 }
 
@@ -161,6 +212,27 @@ impl GoogleAccountSession {
             last_refreshed: self.last_refreshed,
         }
     }
+
+    /// Expose the supported feature capabilities of this stored session.
+    pub fn capabilities(&self) -> AuthCapabilities {
+        let has_sapisid = self.sapisid().is_some() && !self.cookies.is_empty();
+        let has_netscape = self.to_netscape_cookies().is_some();
+        let has_token = self
+            .access_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        let has_refresh = self
+            .refresh_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        AuthCapabilities {
+            innertube_cookies: has_sapisid,
+            ytmusic_auth: has_sapisid,
+            ytdlp_cookies: has_netscape,
+            data_api_oauth: has_token,
+            auto_refresh: has_refresh,
+        }
+    }
 }
 
 /// Atomic multi-account vault saved at `~/.config/phaenna/auth.json` with `0600` permissions.
@@ -258,6 +330,11 @@ impl AuthVault {
         }
     }
 
+    /// Switch to Guest Mode (`active_account_id = None`) without deleting saved accounts.
+    pub fn switch_to_guest(&mut self) {
+        self.active_account_id = None;
+    }
+
     pub fn remove_account(&mut self, account_id: &str) -> bool {
         let before = self.accounts.len();
         self.accounts.retain(|a| a.account_id != account_id);
@@ -281,34 +358,174 @@ fn set_owner_only_perms(path: &Path) {
     }
 }
 
+/// Focused tabs inside the `[L]` Google Account Hub modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoginTab {
+    #[default]
+    Accounts,
+    BrowserPopup,
+    CookieImport,
+    OAuthPkce,
+}
+
+impl LoginTab {
+    pub const ALL: [Self; 4] = [
+        Self::Accounts,
+        Self::BrowserPopup,
+        Self::CookieImport,
+        Self::OAuthPkce,
+    ];
+
+    pub const fn shortcut(self) -> char {
+        match self {
+            Self::Accounts => '1',
+            Self::BrowserPopup => '2',
+            Self::CookieImport => '3',
+            Self::OAuthPkce => '4',
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Accounts => "Accounts",
+            Self::BrowserPopup => "Browser Popup",
+            Self::CookieImport => "Cookie Import",
+            Self::OAuthPkce => "OAuth PKCE",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Accounts => "Accts",
+            Self::BrowserPopup => "Popup",
+            Self::CookieImport => "Cookies",
+            Self::OAuthPkce => "OAuth",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Accounts => Self::BrowserPopup,
+            Self::BrowserPopup => Self::CookieImport,
+            Self::CookieImport => Self::OAuthPkce,
+            Self::OAuthPkce => Self::Accounts,
+        }
+    }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Accounts => Self::OAuthPkce,
+            Self::BrowserPopup => Self::Accounts,
+            Self::CookieImport => Self::BrowserPopup,
+            Self::OAuthPkce => Self::CookieImport,
+        }
+    }
+}
+
 /// Interactive state machine for the `[L]` Google Account Hub modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LoginStep {
     #[default]
     Hub,
     AwaitingBrowserPopup,
+    AwaitingOAuthPkce,
+}
+
+/// How a browser in the `[2] Browser Popup` dropdown signs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserSignInEngine {
+    /// Automatically pick the first installed auto-popup browser (Chromium CDP or Firefox/Gecko).
+    AutoDetect,
+    /// Chromium-based browser supporting isolated `--remote-debugging-port` CDP auto-capture.
+    ChromiumCdp,
+    /// Firefox/Gecko-based browser supporting isolated `--no-remote --profile` auto-capture.
+    GeckoProfile,
+    /// Kitty `terminal-browser` split-pane CDP auto-capture.
+    TerminalBrowserCdp,
+    /// Browser without isolated popup capture (Safari, Orion, Ladybird, etc.) — opens YouTube
+    /// Sign-In in that browser and guides the user into Tab `[3] Cookie Import`.
+    ExternalBrowserHelper,
+    /// User-supplied binary name or executable path (for any new Chromium-based browser).
+    CustomBinary,
+}
+
+impl BrowserSignInEngine {
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::AutoDetect => "AUTO POPUP",
+            Self::ChromiumCdp => "AUTO CDP",
+            Self::GeckoProfile => "AUTO POPUP",
+            Self::TerminalBrowserCdp => "KITTY CDP",
+            Self::ExternalBrowserHelper => "COOKIE FLOW",
+            Self::CustomBinary => "CUSTOM CDP",
+        }
+    }
+}
+
+/// Entry in Phaenna's browser selector dropdown (major + indie + modern browsers).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserCatalogEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub family: &'static str,
+    pub engine: BrowserSignInEngine,
+    /// Optional `yt-dlp --cookies-from-browser <hint>` identifier for tailored Cookie Import tips.
+    pub ytdlp_hint: Option<&'static str>,
+    pub detected_path: Option<PathBuf>,
 }
 
 /// Interactive state for the `[L]` Google Account Hub modal.
 #[derive(Debug, Default)]
 pub struct LoginUiState {
+    pub tab: LoginTab,
     pub step: LoginStep,
     pub account_cursor: usize,
     pub status_banner: Option<String>,
     pub error_banner: Option<String>,
     pub busy: bool,
     pub popup_launcher: Option<String>,
+    pub oauth_auth_url: Option<String>,
+    pub browser_selected_idx: usize,
+    pub browser_dropdown_open: bool,
+    pub browser_dropdown_cursor: usize,
+    pub custom_browser_input: String,
+    pub custom_browser_focused: bool,
+    pub cookie_path_input: String,
+    pub cookie_input_focused: bool,
+    pub cookie_browser_hint: Option<String>,
+    pub guide_scroll: u16,
     pub cancel_tx: Option<watch::Sender<bool>>,
 }
 
 impl LoginUiState {
-    /// Cancel any active popup watcher and clear transient UI flags.
+    /// Open modal on the most logical tab for the user's current state and environment.
+    pub fn open_for_state(&mut self, is_authenticated: bool, has_popup_browser: bool) {
+        self.reset_transient();
+        self.step = LoginStep::Hub;
+        self.error_banner = None;
+        self.cookie_input_focused = false;
+        self.browser_dropdown_open = false;
+        self.custom_browser_focused = false;
+        self.guide_scroll = 0;
+        self.tab = if is_authenticated {
+            LoginTab::Accounts
+        } else if has_popup_browser {
+            LoginTab::BrowserPopup
+        } else {
+            LoginTab::CookieImport
+        };
+    }
+
+    /// Cancel any active sign-in watcher and clear transient UI flags.
     pub fn reset_transient(&mut self) {
         if let Some(tx) = self.cancel_tx.take() {
             let _ = tx.send(true);
         }
         self.busy = false;
         self.popup_launcher = None;
+        self.oauth_auth_url = None;
+        self.browser_dropdown_open = false;
+        self.custom_browser_focused = false;
     }
 
     pub fn back_to_hub(&mut self) {
@@ -648,74 +865,484 @@ async fn cdp_fetch_cookies_and_optionally_close(
     Some((jar, netscape, target_urls))
 }
 
-/// Detect any installed Chromium-based browser usable for isolated Google Sign-In popups.
+struct BrowserSpec {
+    id: &'static str,
+    name: &'static str,
+    family: &'static str,
+    engine: BrowserSignInEngine,
+    ytdlp_hint: Option<&'static str>,
+    bins: &'static [&'static str],
+    mac_paths: &'static [&'static str],
+    win_paths: &'static [&'static str],
+}
+
+const BROWSER_SPECS: &[BrowserSpec] = &[
+    // --- Major Chromium-family (native Auto CDP) ---
+    BrowserSpec {
+        id: "chrome",
+        name: "Google Chrome",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chrome"),
+        bins: &["google-chrome", "google-chrome-stable", "google-chrome-beta"],
+        mac_paths: &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+        win_paths: &[
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ],
+    },
+    BrowserSpec {
+        id: "chromium",
+        name: "Chromium",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chromium"),
+        bins: &["chromium", "chromium-browser"],
+        mac_paths: &["/Applications/Chromium.app/Contents/MacOS/Chromium"],
+        win_paths: &[r"C:\Program Files\Chromium\Application\chrome.exe"],
+    },
+    BrowserSpec {
+        id: "brave",
+        name: "Brave",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("brave"),
+        bins: &["brave", "brave-browser", "brave-browser-stable"],
+        mac_paths: &["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"],
+        win_paths: &[
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+        ],
+    },
+    BrowserSpec {
+        id: "edge",
+        name: "Microsoft Edge",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("edge"),
+        bins: &["microsoft-edge", "microsoft-edge-stable", "microsoft-edge-beta"],
+        mac_paths: &["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+        win_paths: &[
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+    },
+    BrowserSpec {
+        id: "opera",
+        name: "Opera",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("opera"),
+        bins: &["opera", "opera-stable", "opera-beta"],
+        mac_paths: &["/Applications/Opera.app/Contents/MacOS/Opera"],
+        win_paths: &[r"C:\Program Files\Opera\opera.exe"],
+    },
+    BrowserSpec {
+        id: "opera_gx",
+        name: "Opera GX",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("opera"),
+        bins: &["opera-gx"],
+        mac_paths: &["/Applications/Opera GX.app/Contents/MacOS/Opera"],
+        win_paths: &[r"C:\Program Files\Opera GX\opera.exe"],
+    },
+    BrowserSpec {
+        id: "vivaldi",
+        name: "Vivaldi",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("vivaldi"),
+        bins: &["vivaldi", "vivaldi-stable", "vivaldi-snapshot"],
+        mac_paths: &["/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"],
+        win_paths: &[r"C:\Program Files\Vivaldi\Application\vivaldi.exe"],
+    },
+    // --- Modern / Indie Chromium-family (native Auto CDP) ---
+    BrowserSpec {
+        id: "arc",
+        name: "Arc",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chrome"),
+        bins: &["arc", "arc-browser"],
+        mac_paths: &["/Applications/Arc.app/Contents/MacOS/Arc"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "dia",
+        name: "Dia",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chrome"),
+        bins: &["dia", "dia-browser"],
+        mac_paths: &["/Applications/Dia.app/Contents/MacOS/Dia"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "comet",
+        name: "Comet",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chrome"),
+        bins: &["comet", "comet-browser"],
+        mac_paths: &["/Applications/Comet.app/Contents/MacOS/Comet"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "helium",
+        name: "Helium",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chromium"),
+        bins: &["helium", "helium-browser"],
+        mac_paths: &["/Applications/Helium.app/Contents/MacOS/Helium"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "thorium",
+        name: "Thorium",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chromium"),
+        bins: &["thorium-browser", "thorium"],
+        mac_paths: &["/Applications/Thorium.app/Contents/MacOS/Thorium"],
+        win_paths: &[r"C:\Program Files\Thorium\Application\thorium.exe"],
+    },
+    BrowserSpec {
+        id: "ungoogled_chromium",
+        name: "Ungoogled Chromium",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chromium"),
+        bins: &["ungoogled-chromium"],
+        mac_paths: &["/Applications/Ungoogled Chromium.app/Contents/MacOS/Chromium"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "cromite",
+        name: "Cromite",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chromium"),
+        bins: &["cromite"],
+        mac_paths: &["/Applications/Cromite.app/Contents/MacOS/Cromite"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "yandex",
+        name: "Yandex Browser",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("chrome"),
+        bins: &["yandex-browser", "yandex-browser-stable"],
+        mac_paths: &["/Applications/Yandex.app/Contents/MacOS/Yandex"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "whale",
+        name: "Naver Whale",
+        family: "Chromium",
+        engine: BrowserSignInEngine::ChromiumCdp,
+        ytdlp_hint: Some("whale"),
+        bins: &["naver-whale-stable", "whale"],
+        mac_paths: &["/Applications/Whale.app/Contents/MacOS/Whale"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "terminal_browser",
+        name: "Terminal Browser (Kitty)",
+        family: "Kitty CDP",
+        engine: BrowserSignInEngine::TerminalBrowserCdp,
+        ytdlp_hint: None,
+        bins: &["terminal-browser"],
+        mac_paths: &[],
+        win_paths: &[],
+    },
+    // --- Gecko-family Browsers (isolated `--no-remote --profile` Auto Popup) ---
+    BrowserSpec {
+        id: "firefox",
+        name: "Firefox",
+        family: "Gecko",
+        engine: BrowserSignInEngine::GeckoProfile,
+        ytdlp_hint: Some("firefox"),
+        bins: &["firefox", "firefox-esr", "firefox-developer-edition", "firefox-nightly"],
+        mac_paths: &["/Applications/Firefox.app/Contents/MacOS/firefox"],
+        win_paths: &[
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+        ],
+    },
+    BrowserSpec {
+        id: "zen",
+        name: "Zen Browser",
+        family: "Gecko",
+        engine: BrowserSignInEngine::GeckoProfile,
+        ytdlp_hint: Some("firefox"),
+        bins: &["zen-browser", "zen", "zen-bin", "app.zen_browser.zen"],
+        mac_paths: &[
+            "/Applications/Zen Browser.app/Contents/MacOS/zen",
+            "/Applications/Zen.app/Contents/MacOS/zen",
+        ],
+        win_paths: &[r"C:\Program Files\Zen Browser\zen.exe"],
+    },
+    BrowserSpec {
+        id: "safari",
+        name: "Safari",
+        family: "WebKit",
+        engine: BrowserSignInEngine::ExternalBrowserHelper,
+        ytdlp_hint: Some("safari"),
+        bins: &[],
+        mac_paths: &["/Applications/Safari.app/Contents/MacOS/Safari"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "librewolf",
+        name: "LibreWolf",
+        family: "Gecko",
+        engine: BrowserSignInEngine::GeckoProfile,
+        ytdlp_hint: Some("firefox"),
+        bins: &["librewolf"],
+        mac_paths: &["/Applications/LibreWolf.app/Contents/MacOS/librewolf"],
+        win_paths: &[r"C:\Program Files\LibreWolf\librewolf.exe"],
+    },
+    BrowserSpec {
+        id: "floorp",
+        name: "Floorp",
+        family: "Gecko",
+        engine: BrowserSignInEngine::GeckoProfile,
+        ytdlp_hint: Some("firefox"),
+        bins: &["floorp"],
+        mac_paths: &["/Applications/Floorp.app/Contents/MacOS/floorp"],
+        win_paths: &[r"C:\Program Files\Ablaze Floorp\floorp.exe"],
+    },
+    BrowserSpec {
+        id: "waterfox",
+        name: "Waterfox",
+        family: "Gecko",
+        engine: BrowserSignInEngine::GeckoProfile,
+        ytdlp_hint: Some("firefox"),
+        bins: &["waterfox", "waterfox-g", "waterfox-current"],
+        mac_paths: &["/Applications/Waterfox.app/Contents/MacOS/waterfox"],
+        win_paths: &[r"C:\Program Files\Waterfox\waterfox.exe"],
+    },
+    BrowserSpec {
+        id: "mullvad",
+        name: "Mullvad Browser",
+        family: "Gecko",
+        engine: BrowserSignInEngine::GeckoProfile,
+        ytdlp_hint: Some("firefox"),
+        bins: &["mullvad-browser"],
+        mac_paths: &["/Applications/Mullvad Browser.app/Contents/MacOS/firefox"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "tor",
+        name: "Tor Browser",
+        family: "Gecko",
+        engine: BrowserSignInEngine::ExternalBrowserHelper,
+        ytdlp_hint: Some("firefox"),
+        bins: &["tor-browser", "torbrowser-launcher"],
+        mac_paths: &["/Applications/Tor Browser.app/Contents/MacOS/firefox"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "orion",
+        name: "Orion",
+        family: "WebKit",
+        engine: BrowserSignInEngine::ExternalBrowserHelper,
+        ytdlp_hint: Some("safari"),
+        bins: &[],
+        mac_paths: &["/Applications/Orion.app/Contents/MacOS/Orion"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "ladybird",
+        name: "Ladybird",
+        family: "LibWeb",
+        engine: BrowserSignInEngine::ExternalBrowserHelper,
+        ytdlp_hint: None,
+        bins: &["Ladybird", "ladybird"],
+        mac_paths: &["/Applications/Ladybird.app/Contents/MacOS/Ladybird"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "epiphany",
+        name: "GNOME Web (Epiphany)",
+        family: "WebKit",
+        engine: BrowserSignInEngine::ExternalBrowserHelper,
+        ytdlp_hint: None,
+        bins: &["epiphany"],
+        mac_paths: &[],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "qutebrowser",
+        name: "Qutebrowser",
+        family: "QtWebEngine",
+        engine: BrowserSignInEngine::ExternalBrowserHelper,
+        ytdlp_hint: None,
+        bins: &["qutebrowser"],
+        mac_paths: &["/Applications/qutebrowser.app/Contents/MacOS/qutebrowser"],
+        win_paths: &[],
+    },
+    BrowserSpec {
+        id: "midori",
+        name: "Midori",
+        family: "Gecko",
+        engine: BrowserSignInEngine::GeckoProfile,
+        ytdlp_hint: Some("firefox"),
+        bins: &["midori"],
+        mac_paths: &[],
+        win_paths: &[],
+    },
+];
+
+fn detect_spec_path(spec: &BrowserSpec) -> Option<PathBuf> {
+    for bin in spec.bins {
+        if let Some(p) = find_binary(bin) {
+            return Some(p);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for p in spec.mac_paths {
+            let path = PathBuf::from(p);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for p in spec.win_paths {
+            let path = PathBuf::from(p);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            let user_cands: &[&str] = match spec.id {
+                "opera" => &[r"Programs\Opera\opera.exe"],
+                "opera_gx" => &[r"Programs\Opera GX\opera.exe"],
+                "vivaldi" => &[r"Vivaldi\Application\vivaldi.exe"],
+                "brave" => &[r"BraveSoftware\Brave-Browser\Application\brave.exe"],
+                "chrome" => &[r"Google\Chrome\Application\chrome.exe"],
+                _ => &[],
+            };
+            for rel in user_cands {
+                let p = local.join(rel);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (spec.mac_paths, spec.win_paths);
+    }
+    None
+}
+
+/// Build the full browser dropdown catalog:
+/// `Auto-Detect` first, then all installed browsers on this host (CDP first),
+/// then remaining known browsers, and `Custom Browser Path...` last.
+pub fn build_browser_catalog() -> Vec<BrowserCatalogEntry> {
+    let mut installed_cdp = Vec::new();
+    let mut installed_other = Vec::new();
+    let mut uninstalled = Vec::new();
+
+    for spec in BROWSER_SPECS {
+        let detected = detect_spec_path(spec);
+        let entry = BrowserCatalogEntry {
+            id: spec.id,
+            name: spec.name,
+            family: spec.family,
+            engine: spec.engine,
+            ytdlp_hint: spec.ytdlp_hint,
+            detected_path: detected.clone(),
+        };
+        if detected.is_some() {
+            if matches!(
+                spec.engine,
+                BrowserSignInEngine::ChromiumCdp
+                    | BrowserSignInEngine::GeckoProfile
+                    | BrowserSignInEngine::TerminalBrowserCdp
+            ) {
+                installed_cdp.push(entry);
+            } else {
+                installed_other.push(entry);
+            }
+        } else {
+            uninstalled.push(entry);
+        }
+    }
+
+    let auto_detected_path = installed_cdp
+        .first()
+        .and_then(|e| e.detected_path.clone());
+
+    let mut out = Vec::with_capacity(BROWSER_SPECS.len() + 2);
+    out.push(BrowserCatalogEntry {
+        id: "auto",
+        name: "Auto-Detect (Best Browser)",
+        family: "Auto",
+        engine: BrowserSignInEngine::AutoDetect,
+        ytdlp_hint: None,
+        detected_path: auto_detected_path,
+    });
+    out.extend(installed_cdp);
+    out.extend(installed_other);
+    out.extend(uninstalled);
+    out.push(BrowserCatalogEntry {
+        id: "custom",
+        name: "Custom Browser Binary / Path...",
+        family: "Any New Browser",
+        engine: BrowserSignInEngine::CustomBinary,
+        ytdlp_hint: None,
+        detected_path: None,
+    });
+    out
+}
+
+static BROWSER_CATALOG_CACHE: OnceLock<Vec<BrowserCatalogEntry>> = OnceLock::new();
+
+/// Process-wide cached browser dropdown catalog (safe to call every UI frame).
+pub fn cached_browser_catalog() -> &'static [BrowserCatalogEntry] {
+    BROWSER_CATALOG_CACHE.get_or_init(build_browser_catalog)
+}
+
+/// Detect any installed browser usable for isolated automatic Google Sign-In popups
+/// (Chromium-family CDP or Firefox/Gecko isolated profile).
 pub fn detect_popup_browser() -> Option<(&'static str, PathBuf)> {
-    find_chromium_popup_browser().map(|(path, label)| (label, path))
+    if let Some((path, label)) = find_chromium_popup_browser() {
+        return Some((label, path));
+    }
+    if let Some((path, label)) = find_gecko_popup_browser() {
+        return Some((label, path));
+    }
+    None
 }
 
 fn find_chromium_popup_browser() -> Option<(PathBuf, &'static str)> {
-    let candidates: &[(&str, &str)] = &[
-        ("chromium", "Chromium"),
-        ("chromium-browser", "Chromium"),
-        ("google-chrome", "Google Chrome"),
-        ("google-chrome-stable", "Google Chrome"),
-        ("brave", "Brave"),
-        ("brave-browser", "Brave"),
-        ("microsoft-edge", "Microsoft Edge"),
-        ("microsoft-edge-stable", "Microsoft Edge"),
-        ("vivaldi", "Vivaldi"),
-        ("vivaldi-stable", "Vivaldi"),
-    ];
-    for (bin, label) in candidates {
-        if let Some(path) = find_binary(bin) {
-            return Some((path, label));
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let mac_apps: &[(&str, &str)] = &[
-            (
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                "Google Chrome",
-            ),
-            (
-                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-                "Brave",
-            ),
-            (
-                "/Applications/Chromium.app/Contents/MacOS/Chromium",
-                "Chromium",
-            ),
-            (
-                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-                "Microsoft Edge",
-            ),
-        ];
-        for (p, label) in mac_apps {
-            let path = PathBuf::from(p);
-            if path.is_file() {
-                return Some((path, label));
+    for entry in cached_browser_catalog() {
+        if entry.engine == BrowserSignInEngine::ChromiumCdp {
+            if let Some(ref p) = entry.detected_path {
+                return Some((p.clone(), entry.name));
             }
         }
     }
+    None
+}
 
-    #[cfg(windows)]
-    {
-        let win_bins: &[(&str, &str)] = &[
-            (r"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google Chrome"),
-            (r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe", "Google Chrome"),
-            (r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", "Brave"),
-            (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
-        ];
-        for (p, label) in win_bins {
-            let path = PathBuf::from(p);
-            if path.is_file() {
-                return Some((path, label));
+fn find_gecko_popup_browser() -> Option<(PathBuf, &'static str)> {
+    for entry in cached_browser_catalog() {
+        if entry.engine == BrowserSignInEngine::GeckoProfile {
+            if let Some(ref p) = entry.detected_path {
+                return Some((p.clone(), entry.name));
             }
         }
     }
-
     None
 }
 
@@ -945,7 +1572,329 @@ async fn run_terminal_browser_popup_signin(
     }
 }
 
-/// Launch an isolated Browser Popup for official Google Sign-In and auto-capture YouTube cookies via CDP.
+/// Build isolated Firefox/Gecko launch arguments (`--no-remote --profile <temp_dir> --new-window <url>`).
+pub fn build_gecko_popup_args(profile_dir: &Path, url: &str) -> Vec<String> {
+    vec![
+        "--no-remote".to_string(),
+        "--profile".to_string(),
+        profile_dir.to_string_lossy().into_owned(),
+        "--new-window".to_string(),
+        url.to_string(),
+    ]
+}
+
+const GECKO_POPUP_USER_JS: &str = r#"// Phaenna isolated sign-in profile — skip first-run welcome / default-browser prompts
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+"#;
+
+/// Snapshot an isolated Gecko profile's `cookies.sqlite` (+ WAL/SHM) and extract YouTube/Google cookies.
+pub async fn read_gecko_cookies_sqlite(
+    profile_dir: &Path,
+    default_expiry: i64,
+) -> Option<(HashMap<String, String>, String)> {
+    let src_db = profile_dir.join("cookies.sqlite");
+    if !src_db.is_file() {
+        return None;
+    }
+
+    let snap_dir = profile_dir.join(".phaenna-snap");
+    let _ = std::fs::create_dir_all(&snap_dir);
+    let snap_db = snap_dir.join("cookies.sqlite");
+    if std::fs::copy(&src_db, &snap_db).is_err() {
+        return None;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let src_side = profile_dir.join(format!("cookies.sqlite{suffix}"));
+        let dst_side = snap_dir.join(format!("cookies.sqlite{suffix}"));
+        if src_side.is_file() {
+            let _ = std::fs::copy(&src_side, &dst_side);
+        } else if dst_side.exists() {
+            let _ = std::fs::remove_file(&dst_side);
+        }
+    }
+
+    use sqlx::{Connection, Row};
+    let opts = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&snap_db)
+        .create_if_missing(false);
+    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.ok()?;
+    let rows = sqlx::query(
+        "SELECT host, path, isSecure, expiry, name, value FROM moz_cookies",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .ok()?;
+    let _ = conn.close().await;
+    let _ = std::fs::remove_dir_all(&snap_dir);
+
+    let mut jar: HashMap<String, String> = HashMap::new();
+    let mut lines = String::from("# Netscape HTTP Cookie File\n");
+    for row in rows {
+        let host: String = row.try_get(0).unwrap_or_default();
+        if !is_youtube_or_google_domain(&host) {
+            continue;
+        }
+        let path: String = row.try_get(1).unwrap_or_else(|_| "/".to_string());
+        let is_secure: i64 = row.try_get(2).unwrap_or(1);
+        let raw_exp: i64 = row.try_get(3).unwrap_or(0);
+        let name: String = row.try_get(4).unwrap_or_default();
+        let value: String = row.try_get(5).unwrap_or_default();
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        let exp = if raw_exp > 10_000_000_000 {
+            raw_exp / 1000
+        } else if raw_exp > 0 {
+            raw_exp
+        } else {
+            default_expiry
+        };
+        let sub_flag = if host.starts_with('.') { "TRUE" } else { "FALSE" };
+        let sec_flag = if is_secure != 0 { "TRUE" } else { "FALSE" };
+
+        jar.insert(name.clone(), value.clone());
+        lines.push_str(&format!(
+            "{host}\t{sub_flag}\t{path}\t{sec_flag}\t{exp}\t{name}\t{value}\n"
+        ));
+    }
+
+    Some((jar, lines))
+}
+
+async fn run_gecko_popup_signin(
+    client: &reqwest::Client,
+    browser_path: &Path,
+    browser_label: &str,
+    mut cancel_rx: watch::Receiver<bool>,
+    on_ready: impl FnOnce(String),
+) -> std::result::Result<GoogleAccountSession, String> {
+    let nonce: u32 = rand::random();
+    let profile_dir = std::env::temp_dir().join(format!(
+        "phaenna-gecko-popup-{}-{nonce:x}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&profile_dir);
+    std::fs::create_dir_all(&profile_dir)
+        .map_err(|e| format!("Failed creating temporary {browser_label} profile: {e}"))?;
+    let _ = std::fs::write(profile_dir.join("user.js"), GECKO_POPUP_USER_JS);
+
+    let args = build_gecko_popup_args(&profile_dir, GOOGLE_YOUTUBE_SERVICE_LOGIN_URL);
+    let child = Command::new(browser_path)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed launching {browser_label} popup: {e}"))?;
+
+    let mut guard = PopupBrowserGuard {
+        child: Some(child),
+        profile_dir: profile_dir.clone(),
+    };
+
+    on_ready(format!("{browser_label} isolated popup"));
+
+    let deadline = tokio::time::sleep(Duration::from_secs(300));
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            _ = &mut deadline => {
+                guard.shutdown();
+                return Err("Browser sign-in timed out after 5 minutes".to_string());
+            }
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    guard.shutdown();
+                    return Err("Sign-in cancelled".to_string());
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+        }
+
+        if *cancel_rx.borrow() {
+            guard.shutdown();
+            return Err("Sign-in cancelled".to_string());
+        }
+
+        if let Some(ref mut ch) = guard.child {
+            if let Ok(Some(_)) = ch.try_wait() {
+                // Do one final cookie read in case the user closed the window right after YouTube loaded.
+                if let Some((jar, netscape)) =
+                    read_gecko_cookies_sqlite(&profile_dir, now_unix_secs() + 86_400 * 30).await
+                {
+                    if has_google_auth_cookies(&jar) && jar.contains_key("LOGIN_INFO") {
+                        guard.shutdown();
+                        let mut session = build_first_party_session(
+                            "google-account@youtube",
+                            jar,
+                            Some(netscape),
+                        );
+                        hydrate_innertube_identity(client, &mut session).await;
+                        return Ok(session);
+                    }
+                }
+                guard.shutdown();
+                return Err(format!(
+                    "{browser_label} sign-in window was closed before completing login."
+                ));
+            }
+        }
+
+        let Some((jar, netscape)) =
+            read_gecko_cookies_sqlite(&profile_dir, now_unix_secs() + 86_400 * 30).await
+        else {
+            continue;
+        };
+
+        if has_google_auth_cookies(&jar) && jar.contains_key("LOGIN_INFO") {
+            // Brief settle pause so trailing YouTube cookies flush to WAL, then grab final snapshot.
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            let (final_jar, final_netscape) =
+                read_gecko_cookies_sqlite(&profile_dir, now_unix_secs() + 86_400 * 30)
+                    .await
+                    .filter(|(j, _)| has_google_auth_cookies(j))
+                    .unwrap_or((jar, netscape));
+            guard.shutdown();
+
+            let mut session = build_first_party_session(
+                "google-account@youtube",
+                final_jar,
+                Some(final_netscape),
+            );
+            hydrate_innertube_identity(client, &mut session).await;
+            return Ok(session);
+        }
+    }
+}
+
+/// Launch an isolated Browser Popup using a user-selected browser catalog entry (or custom binary).
+pub async fn run_browser_popup_google_signin_for(
+    client: reqwest::Client,
+    selected: BrowserCatalogEntry,
+    custom_binary: Option<String>,
+    cancel_rx: watch::Receiver<bool>,
+    on_ready: impl FnOnce(String),
+) -> std::result::Result<GoogleAccountSession, String> {
+    match selected.engine {
+        BrowserSignInEngine::AutoDetect => {
+            run_browser_popup_google_signin(client, cancel_rx, on_ready).await
+        }
+        BrowserSignInEngine::ChromiumCdp => {
+            let Some(path) = selected.detected_path else {
+                return Err(format!(
+                    "{} is not installed on this machine. Pick another installed browser in the dropdown or use [3] Cookie Import.",
+                    selected.name
+                ));
+            };
+            run_chromium_popup_signin(&client, &path, selected.name, cancel_rx, on_ready).await
+        }
+        BrowserSignInEngine::GeckoProfile => {
+            let Some(path) = selected.detected_path else {
+                return Err(format!(
+                    "{} is not installed on this machine. Pick another installed browser in the dropdown or use [3] Cookie Import.",
+                    selected.name
+                ));
+            };
+            run_gecko_popup_signin(&client, &path, selected.name, cancel_rx, on_ready).await
+        }
+        BrowserSignInEngine::TerminalBrowserCdp => {
+            if find_binary("terminal-browser").is_none() {
+                return Err(
+                    "terminal-browser is not installed in PATH. Pick another browser or use [3] Cookie Import."
+                        .to_string(),
+                );
+            }
+            run_terminal_browser_popup_signin(&client, cancel_rx, on_ready).await
+        }
+        BrowserSignInEngine::CustomBinary => {
+            let raw = custom_binary.unwrap_or_default();
+            let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if trimmed.is_empty() {
+                return Err(
+                    "Enter a browser binary name (e.g. `helium-browser`) or full executable path first."
+                        .to_string(),
+                );
+            }
+            let expanded = expand_tilde_path(trimmed);
+            let resolved = if expanded.is_file() {
+                expanded
+            } else if let Some(found) = find_binary(trimmed) {
+                found
+            } else {
+                return Err(format!(
+                    "Browser binary not found: `{trimmed}`. Check the path or binary name in PATH."
+                ));
+            };
+            run_chromium_popup_signin(&client, &resolved, trimmed, cancel_rx, on_ready).await
+        }
+        BrowserSignInEngine::ExternalBrowserHelper => Err(format!(
+            "{} uses {} (not Chromium CDP). Use the Cookie Import flow on tab [3].",
+            selected.name, selected.family
+        )),
+    }
+}
+
+/// Open YouTube Sign-In in a specific non-Chromium browser (Firefox, Zen, Safari, LibreWolf, etc.)
+/// so the user can sign in and export `cookies.txt` into Tab `[3] Cookie Import`.
+pub fn open_url_in_specific_browser(
+    entry: &BrowserCatalogEntry,
+    url: &str,
+) -> std::result::Result<String, String> {
+    if let Some(ref path) = entry.detected_path {
+        #[cfg(target_os = "macos")]
+        if entry.id == "safari" || entry.id == "orion" {
+            let app_name = if entry.id == "safari" { "Safari" } else { "Orion" };
+            if Command::new("open")
+                .args(["-a", app_name, url])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(format!(
+                    "Opened YouTube Sign-In in {}. Follow Steps 1–2 below to import your cookies.",
+                    entry.name
+                ));
+            }
+        }
+
+        if Command::new(path)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return Ok(format!(
+                "Opened YouTube Sign-In in {}. Follow Steps 1–2 below to import your cookies.",
+                entry.name
+            ));
+        }
+    }
+
+    if open_url_in_default_browser(url) {
+        return Ok(format!(
+            "{} wasn't found directly, so YouTube opened in your default browser. Follow Steps 1–2 below.",
+            entry.name
+        ));
+    }
+
+    Err(format!(
+        "Could not launch {}. Open youtube.com manually in {} and follow the Cookie Import steps.",
+        entry.name, entry.name
+    ))
+}
+
+/// Launch an isolated Browser Popup for official Google Sign-In and auto-capture YouTube cookies
+/// (prefers Chromium CDP, then Firefox/Gecko isolated profile, then Kitty `terminal-browser`).
 pub async fn run_browser_popup_google_signin(
     client: reqwest::Client,
     cancel_rx: watch::Receiver<bool>,
@@ -955,20 +1904,517 @@ pub async fn run_browser_popup_google_signin(
         return run_chromium_popup_signin(&client, &path, label, cancel_rx, on_ready).await;
     }
 
+    if let Some((path, label)) = find_gecko_popup_browser() {
+        return run_gecko_popup_signin(&client, &path, label, cancel_rx, on_ready).await;
+    }
+
     if find_binary("terminal-browser").is_some() {
         return run_terminal_browser_popup_signin(&client, cancel_rx, on_ready).await;
     }
 
     #[cfg(target_os = "linux")]
-    let msg = "No Chromium-based browser found (chromium, google-chrome, brave, edge). Install Chromium (e.g. `sudo pacman -S chromium`) and press [Enter] to sign in.";
+    let msg = "No supported popup browser found (Chrome, Chromium, Firefox, Zen, Brave, Edge). Switch to [3] Cookie Import or [4] OAuth PKCE.";
     #[cfg(target_os = "macos")]
-    let msg = "No Chromium-based browser found (Google Chrome, Chromium, Brave, Edge). Install Chrome or Chromium and press [Enter] to sign in.";
+    let msg = "No supported popup browser found (Chrome, Firefox, Zen, Brave, Edge). Switch to [3] Cookie Import or [4] OAuth PKCE.";
     #[cfg(target_os = "windows")]
-    let msg = "No Chromium-based browser found (Edge, Chrome, Brave). Install Edge or Chrome and press [Enter] to sign in.";
+    let msg = "No supported popup browser found (Edge, Chrome, Firefox, Brave). Switch to [3] Cookie Import or [4] OAuth PKCE.";
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    let msg = "No Chromium-based browser found for popup sign-in.";
+    let msg = "No supported popup browser found. Switch to [3] Cookie Import or [4] OAuth PKCE.";
 
     Err(msg.to_string())
+}
+
+/// Expand a leading `~` or `~/` and strip surrounding quotes from a user-supplied file path.
+pub fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim();
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        if let Some(home) = directories::BaseDirs::new()
+            .map(|b| b.home_dir().to_path_buf())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        {
+            return home.join(rest);
+        }
+    } else if trimmed == "~" {
+        if let Some(home) = directories::BaseDirs::new()
+            .map(|b| b.home_dir().to_path_buf())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        {
+            return home;
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+fn is_youtube_or_google_domain(domain: &str) -> bool {
+    let d = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    d == "youtube.com"
+        || d.ends_with(".youtube.com")
+        || d == "google.com"
+        || d.ends_with(".google.com")
+}
+
+/// Parse a Netscape `cookies.txt` file into Phaenna's cookie map + normalized Netscape jar.
+/// Tolerates `#HttpOnly_` prefixes, skips expired or unrelated-domain cookies, and validates
+/// that the required Google/YouTube auth cookies (`SID` + `SAPISID`) are present.
+pub fn parse_netscape_cookie_file(
+    contents: &str,
+    now_unix: i64,
+) -> std::result::Result<(HashMap<String, String>, String), String> {
+    let mut jar: HashMap<String, String> = HashMap::new();
+    let mut lines = String::from("# Netscape HTTP Cookie File\n");
+
+    for raw_line in contents.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let line = if let Some(stripped) = trimmed.strip_prefix("#HttpOnly_") {
+            stripped
+        } else if trimmed.starts_with('#') {
+            continue;
+        } else {
+            trimmed
+        };
+
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 7 {
+            continue;
+        }
+
+        let domain = parts[0].trim();
+        if !is_youtube_or_google_domain(domain) {
+            continue;
+        }
+        let sub_flag = parts[1].trim();
+        let path = parts[2].trim();
+        let sec_flag = parts[3].trim();
+        let exp: i64 = parts[4].trim().parse().unwrap_or(0);
+        let name = parts[5].trim();
+        let value = parts[6].trim();
+
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        if exp > 0 && exp < now_unix {
+            continue;
+        }
+
+        let effective_exp = if exp > 0 { exp } else { now_unix + 86_400 * 30 };
+        let norm_sub = if sub_flag.eq_ignore_ascii_case("TRUE") || domain.starts_with('.') {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        let norm_sec = if sec_flag.eq_ignore_ascii_case("TRUE") {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+
+        jar.insert(name.to_string(), value.to_string());
+        lines.push_str(&format!(
+            "{domain}\t{norm_sub}\t{path}\t{norm_sec}\t{effective_exp}\t{name}\t{value}\n"
+        ));
+    }
+
+    if !has_google_auth_cookies(&jar) {
+        return Err(
+            "Missing required YouTube/Google auth cookies (SID/__Secure-3PSID and SAPISID/__Secure-3PAPISID). Make sure you exported cookies while signed in to youtube.com."
+                .to_string(),
+        );
+    }
+
+    Ok((jar, lines))
+}
+
+/// Import a Netscape `cookies.txt` file into an isolated Phaenna `GoogleAccountSession`
+/// and hydrate the YouTube display name / handle / email via InnerTube `account_menu`.
+pub async fn import_cookies_from_file(
+    client: &reqwest::Client,
+    raw_path: &str,
+) -> std::result::Result<GoogleAccountSession, String> {
+    let path = expand_tilde_path(raw_path);
+    if path.as_os_str().is_empty() {
+        return Err("Enter a path to a Netscape cookies.txt file first.".to_string());
+    }
+    if !path.is_file() {
+        return Err(format!("Cookie file not found: {}", path.display()));
+    }
+    let contents = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    let (jar, netscape) = parse_netscape_cookie_file(&contents, now_unix_secs())?;
+
+    let mut session = build_first_party_session("google-account@youtube", jar, Some(netscape));
+    session.auth_kind = AuthKind::CookieImport;
+    session.account_id = "cookie:google-account@youtube".to_string();
+    hydrate_innertube_identity(client, &mut session).await;
+    Ok(session)
+}
+
+/// Generate a cryptographically random RFC 7636 PKCE `(code_verifier, code_challenge)` pair (S256).
+pub fn generate_pkce_pair() -> (String, String) {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let verifier = URL_SAFE_NO_PAD.encode(bytes);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
+}
+
+fn generate_oauth_state() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Build the Google OAuth 2.0 PKCE authorization URL.
+pub fn build_oauth_pkce_authorize_url(
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_challenge: &str,
+) -> String {
+    let query = encode_form(&[
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
+        ("response_type", "code"),
+        ("scope", GOOGLE_YOUTUBE_OAUTH_SCOPE),
+        ("state", state),
+        ("code_challenge", code_challenge),
+        ("code_challenge_method", "S256"),
+        ("access_type", "offline"),
+        ("prompt", "consent"),
+    ]);
+    format!("{GOOGLE_OAUTH_AUTH_ENDPOINT}?{query}")
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                    if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                        out.push(val);
+                        i += 3;
+                        continue;
+                    }
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parse an HTTP loopback callback request line (`GET /callback?code=...&state=... HTTP/1.1`).
+/// Returns `Ok(Some((code, state, error)))` for `/callback` requests, or `Ok(None)` for unrelated paths (e.g. `/favicon.ico`).
+pub fn parse_oauth_callback_request(
+    request_line: &str,
+) -> std::result::Result<Option<(Option<String>, Option<String>, Option<String>)>, String> {
+    let mut parts = request_line.split_whitespace();
+    let _method = parts
+        .next()
+        .ok_or_else(|| "Malformed HTTP callback request".to_string())?;
+    let target = parts
+        .next()
+        .ok_or_else(|| "Malformed HTTP callback target".to_string())?;
+
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (target, ""),
+    };
+    if path != "/callback" {
+        return Ok(None);
+    }
+
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let val = percent_decode(v);
+            match k {
+                "code" => code = Some(val),
+                "state" => state = Some(val),
+                "error" => error = Some(val),
+                _ => {}
+            }
+        }
+    }
+    Ok(Some((code, state, error)))
+}
+
+/// Open a URL in the user's system default browser (Firefox, Safari, Chrome, etc.) — no Chromium required.
+pub fn open_url_in_default_browser(url: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = url;
+        false
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleUserInfo {
+    #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Run an OAuth 2.0 PKCE sign-in flow using the user's system default browser + local `127.0.0.1` loopback.
+pub async fn run_oauth_pkce_signin(
+    client: reqwest::Client,
+    creds: OAuthClient,
+    mut cancel_rx: watch::Receiver<bool>,
+    on_ready: impl FnOnce(String, bool),
+) -> std::result::Result<GoogleAccountSession, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("Failed binding local OAuth callback port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed reading local OAuth port: {e}"))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    let (code_verifier, code_challenge) = generate_pkce_pair();
+    let expected_state = generate_oauth_state();
+    let auth_url = build_oauth_pkce_authorize_url(
+        &creds.client_id,
+        &redirect_uri,
+        &expected_state,
+        &code_challenge,
+    );
+
+    let opened_browser = open_url_in_default_browser(&auth_url);
+    on_ready(auth_url, opened_browser);
+
+    let deadline = tokio::time::sleep(Duration::from_secs(300));
+    tokio::pin!(deadline);
+
+    let auth_code = loop {
+        let (mut socket, _) = tokio::select! {
+            _ = &mut deadline => {
+                return Err("OAuth PKCE sign-in timed out after 5 minutes".to_string());
+            }
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    return Err("Sign-in cancelled".to_string());
+                }
+                continue;
+            }
+            res = listener.accept() => {
+                res.map_err(|e| format!("OAuth callback accept error: {e}"))?
+            }
+        };
+
+        let mut buf = [0u8; 4096];
+        let n = socket.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        let req_text = String::from_utf8_lossy(&buf[..n]);
+        let first_line = req_text.lines().next().unwrap_or("");
+        let parsed = match parse_oauth_callback_request(first_line) {
+            Ok(Some(res)) => res,
+            Ok(None) => {
+                let _ = socket
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            }
+            Err(e) => {
+                let _ = socket
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                    .await;
+                return Err(e);
+            }
+        };
+
+        let (code_opt, state_opt, err_opt) = parsed;
+        if let Some(err_val) = err_opt {
+            let safe_err = escape_html(&err_val);
+            let body = format!(
+                "<html><body style=\"font-family:sans-serif;background:#111;color:#eee;padding:2rem\"><h2>Phaenna Sign-In Failed</h2><p>Google returned: {safe_err}</p><p>You may close this tab.</p></body></html>"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            return Err(format!("Google OAuth denied: {err_val}"));
+        }
+
+        if state_opt.as_deref() != Some(expected_state.as_str()) {
+            let _ = socket
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nState mismatch")
+                .await;
+            return Err("OAuth state mismatch — possible CSRF; please retry.".to_string());
+        }
+
+        let Some(code) = code_opt.filter(|c| !c.is_empty()) else {
+            let _ = socket
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nMissing code")
+                .await;
+            return Err("OAuth callback missing authorization code.".to_string());
+        };
+
+        let body = "<html><body style=\"font-family:sans-serif;background:#111;color:#d1fae5;padding:2rem\"><h2>Phaenna OAuth Sign-In Complete</h2><p>Your session has been saved to Phaenna's isolated vault. You may close this browser tab.</p></body></html>";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(resp.as_bytes()).await;
+        break code;
+    };
+
+    let mut params = vec![
+        ("client_id", creds.client_id.as_str()),
+        ("code", auth_code.as_str()),
+        ("code_verifier", code_verifier.as_str()),
+        ("redirect_uri", redirect_uri.as_str()),
+        ("grant_type", "authorization_code"),
+    ];
+    if !creds.client_secret.is_empty() {
+        params.push(("client_secret", creds.client_secret.as_str()));
+    }
+
+    let resp = client
+        .post(GOOGLE_TOKEN_ENDPOINT)
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(encode_form(&params))
+        .send()
+        .await
+        .map_err(|e| format!("Token exchange network error: {e}"))?;
+
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "OAuth token exchange failed (HTTP {}): {body}",
+            status.as_u16()
+        ));
+    }
+
+    let tok: OAuthTokenResponse = serde_json::from_str(&body)
+        .map_err(|e| format!("Invalid OAuth token JSON: {e}"))?;
+
+    let mut email = "oauth-user@google".to_string();
+    let mut display_name = "Google OAuth User".to_string();
+    let mut avatar_url = None;
+    let mut sub_id = None;
+
+    if let Ok(ui_resp) = client
+        .get(GOOGLE_USERINFO_ENDPOINT)
+        .header(AUTHORIZATION, format!("Bearer {}", tok.access_token))
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        if ui_resp.status().is_success() {
+            if let Ok(info) = ui_resp.json::<GoogleUserInfo>().await {
+                if let Some(e) = info.email.filter(|s| !s.trim().is_empty()) {
+                    email = e;
+                }
+                if let Some(n) = info.name.filter(|s| !s.trim().is_empty()) {
+                    display_name = n;
+                } else if let Some(prefix) = email.split('@').next().filter(|s| !s.is_empty()) {
+                    display_name = prefix.to_string();
+                }
+                avatar_url = info.picture;
+                sub_id = info.sub;
+            }
+        }
+    }
+
+    let now = now_unix_secs();
+    let account_id = if email != "oauth-user@google" {
+        format!("oauth:{email}")
+    } else if let Some(sub) = sub_id {
+        format!("oauth:{sub}")
+    } else {
+        format!("oauth:{now}")
+    };
+
+    Ok(GoogleAccountSession {
+        account_id,
+        email,
+        display_name,
+        channel_id: None,
+        channel_handle: None,
+        avatar_url,
+        auth_kind: AuthKind::OAuthPkce,
+        access_token: Some(tok.access_token),
+        refresh_token: tok.refresh_token,
+        expires_at: Some(now + tok.expires_in),
+        cookies: HashMap::new(),
+        netscape_cookies: None,
+        added_at: now,
+        last_refreshed: now,
+    })
 }
 
 /// Silently refresh an expiring OAuth2 access token if a legacy OAuth session is stored.
@@ -1313,5 +2759,214 @@ mod tests {
         assert_eq!(name.as_deref(), Some("Abdullah"));
         assert_eq!(handle.as_deref(), Some("@abdullah_yt"));
         assert_eq!(email.as_deref(), Some("abdullah@gmail.com"));
+    }
+
+    #[test]
+    fn test_netscape_cookie_import_parsing_and_validation() {
+        let now = 1_750_000_000;
+        let sample = "\
+# Netscape HTTP Cookie File
+# Comment line
+.youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tsapi_abc123
+#HttpOnly_.google.com\tTRUE\t/\tTRUE\t1900000000\t__Secure-3PSID\tpsid_xyz789
+.youtube.com\tTRUE\t/\tTRUE\t1000000000\tEXPIRED_KEY\tstale_val
+.notyoutube.com\tTRUE\t/\tTRUE\t1900000000\tSPOOF\tbad_val
+.example.com\tTRUE\t/\tTRUE\t1900000000\tOTHER\tignore
+";
+        let (jar, netscape) = parse_netscape_cookie_file(sample, now).unwrap();
+        assert_eq!(jar.get("SAPISID").map(String::as_str), Some("sapi_abc123"));
+        assert_eq!(
+            jar.get("__Secure-3PSID").map(String::as_str),
+            Some("psid_xyz789")
+        );
+        assert!(!jar.contains_key("EXPIRED_KEY"));
+        assert!(!jar.contains_key("SPOOF"));
+        assert!(!jar.contains_key("OTHER"));
+        assert!(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tsapi_abc123"));
+        assert!(netscape.contains(".google.com\tTRUE\t/\tTRUE\t1900000000\t__Secure-3PSID\tpsid_xyz789"));
+
+        // Missing SAPISID must fail with a helpful error
+        let incomplete = ".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSID\tonly_sid\n";
+        assert!(parse_netscape_cookie_file(incomplete, now).is_err());
+    }
+
+    #[test]
+    fn test_auth_capabilities_and_guest_mode_switch() {
+        let cookie_session = GoogleAccountSession {
+            account_id: "yt:user@gmail.com".into(),
+            email: "user@gmail.com".into(),
+            display_name: "User".into(),
+            channel_id: None,
+            channel_handle: Some("@user".into()),
+            avatar_url: None,
+            auth_kind: AuthKind::CookieImport,
+            access_token: None,
+            refresh_token: None,
+            expires_at: None,
+            cookies: HashMap::from([("SAPISID".into(), "s1".into())]),
+            netscape_cookies: None,
+            added_at: 1,
+            last_refreshed: 1,
+        };
+        let caps = cookie_session.capabilities();
+        assert!(caps.innertube_cookies);
+        assert!(caps.ytmusic_auth);
+        assert!(caps.ytdlp_cookies);
+        assert!(!caps.data_api_oauth);
+        assert!(!caps.auto_refresh);
+
+        let oauth_session = GoogleAccountSession {
+            account_id: "oauth:user@gmail.com".into(),
+            email: "user@gmail.com".into(),
+            display_name: "OAuth User".into(),
+            channel_id: None,
+            channel_handle: None,
+            avatar_url: None,
+            auth_kind: AuthKind::OAuthPkce,
+            access_token: Some("ya29.token".into()),
+            refresh_token: Some("1//refresh".into()),
+            expires_at: Some(9_999_999_999),
+            cookies: HashMap::new(),
+            netscape_cookies: None,
+            added_at: 1,
+            last_refreshed: 1,
+        };
+        let ocaps = oauth_session.capabilities();
+        assert!(!ocaps.innertube_cookies);
+        assert!(!ocaps.ytmusic_auth);
+        assert!(!ocaps.ytdlp_cookies);
+        assert!(ocaps.data_api_oauth);
+        assert!(ocaps.auto_refresh);
+
+        let mut vault = AuthVault::default();
+        vault.upsert_session(cookie_session);
+        assert!(vault.is_authenticated());
+        vault.switch_to_guest();
+        assert!(!vault.is_authenticated());
+        assert_eq!(vault.accounts.len(), 1);
+    }
+
+    #[test]
+    fn test_pkce_pair_and_oauth_callback_parser() {
+        let (verifier, challenge) = generate_pkce_pair();
+        assert_eq!(verifier.len(), 43);
+        assert_eq!(challenge.len(), 43);
+        assert_ne!(verifier, challenge);
+
+        let url = build_oauth_pkce_authorize_url(
+            "cid.apps.googleusercontent.com",
+            "http://127.0.0.1:45678/callback",
+            "st123",
+            &challenge,
+        );
+        assert!(url.starts_with(GOOGLE_OAUTH_AUTH_ENDPOINT));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("state=st123"));
+
+        let ok = parse_oauth_callback_request(
+            "GET /callback?state=st123&code=4%2F0AfJohX HTTP/1.1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ok.0.as_deref(), Some("4/0AfJohX"));
+        assert_eq!(ok.1.as_deref(), Some("st123"));
+        assert!(ok.2.is_none());
+
+        assert!(parse_oauth_callback_request("GET /favicon.ico HTTP/1.1")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn test_login_ui_smart_default_tab() {
+        let mut ui = LoginUiState::default();
+        ui.open_for_state(true, true);
+        assert_eq!(ui.tab, LoginTab::Accounts);
+
+        ui.open_for_state(false, true);
+        assert_eq!(ui.tab, LoginTab::BrowserPopup);
+
+        ui.open_for_state(false, false);
+        assert_eq!(ui.tab, LoginTab::CookieImport);
+    }
+
+    #[test]
+    fn test_browser_catalog_contains_major_and_indie_browsers() {
+        let catalog = build_browser_catalog();
+        assert_eq!(catalog.first().unwrap().engine, BrowserSignInEngine::AutoDetect);
+        assert_eq!(catalog.last().unwrap().engine, BrowserSignInEngine::CustomBinary);
+        let ids: Vec<&str> = catalog.iter().map(|e| e.id).collect();
+        for expected in [
+            "chrome",
+            "chromium",
+            "safari",
+            "edge",
+            "firefox",
+            "opera",
+            "opera_gx",
+            "brave",
+            "vivaldi",
+            "zen",
+            "arc",
+            "helium",
+            "thorium",
+            "dia",
+            "comet",
+            "librewolf",
+            "floorp",
+            "waterfox",
+            "orion",
+            "ladybird",
+        ] {
+            assert!(ids.contains(&expected), "Missing browser '{expected}' in catalog");
+        }
+        // Firefox & Zen must use automatic isolated Gecko profile popup
+        let ff = catalog.iter().find(|e| e.id == "firefox").unwrap();
+        let zen = catalog.iter().find(|e| e.id == "zen").unwrap();
+        assert_eq!(ff.engine, BrowserSignInEngine::GeckoProfile);
+        assert_eq!(zen.engine, BrowserSignInEngine::GeckoProfile);
+    }
+
+    #[tokio::test]
+    async fn test_gecko_popup_args_and_sqlite_cookie_capture() {
+        let dir = tempdir().unwrap();
+        let args = build_gecko_popup_args(dir.path(), GOOGLE_YOUTUBE_SERVICE_LOGIN_URL);
+        assert!(args.contains(&"--no-remote".to_string()));
+        assert!(args.contains(&"--profile".to_string()));
+        assert!(args.contains(&"--new-window".to_string()));
+        assert!(args.iter().any(|a| a.starts_with("https://accounts.google.com/")));
+
+        // Create a mock Firefox cookies.sqlite inside the temp profile
+        use sqlx::Connection;
+        let db_path = dir.path().join("cookies.sqlite");
+        let opts = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true);
+        let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE moz_cookies (host TEXT, path TEXT, isSecure INTEGER, expiry INTEGER, name TEXT, value TEXT)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO moz_cookies VALUES ('.youtube.com', '/', 1, 1900000000, 'SAPISID', 'ff_sapi'), \
+             ('.google.com', '/', 1, 1900000000, '__Secure-3PSID', 'ff_sid'), \
+             ('.youtube.com', '/', 1, 1900000000, 'LOGIN_INFO', 'ff_login'), \
+             ('.example.com', '/', 1, 1900000000, 'IGNORE', 'nope')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+
+        let (jar, netscape) = read_gecko_cookies_sqlite(dir.path(), 1_950_000_000)
+            .await
+            .unwrap();
+        assert_eq!(jar.get("SAPISID").map(String::as_str), Some("ff_sapi"));
+        assert_eq!(jar.get("__Secure-3PSID").map(String::as_str), Some("ff_sid"));
+        assert_eq!(jar.get("LOGIN_INFO").map(String::as_str), Some("ff_login"));
+        assert!(!jar.contains_key("IGNORE"));
+        assert!(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tff_sapi"));
     }
 }

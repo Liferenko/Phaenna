@@ -271,7 +271,8 @@ pub struct PlayOptions {
     pub direct_stream: Option<SelectedStreamPair>,
 }
 
-pub const LOUDNORM_FILTER: &str = "lavfi=[dynaudnorm=f=150:g=15:p=0.9]";
+const LOUDNORM_NODE: &str = "dynaudnorm=f=50:g=7:p=0.9";
+pub const LOUDNORM_FILTER: &str = "lavfi=[dynaudnorm=f=50:g=7:p=0.9]";
 
 /// Compose one non-destructive FFmpeg/mpv `af` filter chain combining Preamp, Highpass,
 /// 10-band parametric EQ, Night Loudnorm (`dynaudnorm`), and Spatial/Channel DSP.
@@ -300,7 +301,7 @@ pub fn build_mpv_audio_filter_chain(
         }
     }
     if loudnorm {
-        nodes.push("dynaudnorm=f=150:g=15:p=0.9".to_string());
+        nodes.push(LOUDNORM_NODE.to_string());
     }
     match channel_mode {
         AudioChannelMode::Stereo => {}
@@ -2519,6 +2520,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             "cache=yes".to_string(),
             format!("demuxer-max-bytes={max_buf}"),
             format!("demuxer-max-back-bytes={back_buf}"),
+            "audio-stream-silence=yes".to_string(),
             format!("force-media-title={}", opts.title),
         ];
         if opts.quality_format.starts_with("bestaudio") {
@@ -2727,6 +2729,11 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
                 flags.push("interpolation-threshold=0.01".to_string());
                 flags.push("override-display-fps=120".to_string());
             }
+        }
+        if !opts.is_live {
+            // Keep relative seeks (`j`/`l`/`LEFT`/`RIGHT`) frame- & audio-aligned across
+            // separate YouTube video/audio streams so audio resumes immediately after seeking.
+            flags.push("hr-seek=yes".to_string());
         }
         if opts.local_file.is_none() {
             flags.push(format!(
@@ -3114,7 +3121,9 @@ mod tests {
         assert!(args.iter().any(|a| a.contains("format-sort=")));
         assert!(args.iter().any(|a| a == "--ytdl-raw-options-append=audio-multistreams="));
         assert!(args.iter().any(|a| a == "--alang=und,orig"));
-        assert!(args.iter().any(|a| a.starts_with("--af=lavfi=")));
+        assert!(args.iter().any(|a| a == "--af=lavfi=[dynaudnorm=f=50:g=7:p=0.9]"));
+        assert!(args.iter().any(|a| a == "--audio-stream-silence=yes"));
+        assert!(args.iter().any(|a| a == "--hr-seek=yes"));
         assert!(args.iter().any(|a| a == "--video-sync=display-resample"));
         assert!(args.iter().any(|a| a == "--override-display-fps=120"));
         assert!(args.iter().any(|a| a.starts_with("--input-conf=")));
@@ -3131,6 +3140,8 @@ mod tests {
         assert!(eco_args.iter().any(|a| a == "--dscale=hermite"));
         assert!(eco_args.iter().any(|a| a == "--interpolation=no"));
         assert!(eco_args.iter().any(|a| a == "--video-sync=audio"));
+        assert!(eco_args.iter().any(|a| a == "--audio-stream-silence=yes"));
+        assert!(!eco_args.iter().any(|a| a == "--hr-seek=yes"));
 
         let mut bal_opts = opts.clone();
         bal_opts.performance_mode = PerformanceMode::Balanced;
@@ -3275,6 +3286,7 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("--start=")));
         assert!(!args.iter().any(|a| a.starts_with("--glsl-shaders=")));
         assert!(!args.iter().any(|a| a.contains("audio-multistreams")));
+        assert!(!args.iter().any(|a| a == "--hr-seek=yes"));
 
         // LiveStreamMode::Off still plays live HLS and must also avoid reconnect_streamed
         // while keeping HLS demuxer segment retries & pipelining.
@@ -3283,6 +3295,7 @@ mod tests {
         let live_off_args = build_mpv_args(&live_off_opts);
         assert!(!live_off_args.iter().any(|a| a.contains("reconnect_streamed")));
         assert!(live_off_args.iter().any(|a| a == "--demuxer-lavf-o=seg_max_retry=3,http_persistent=1,http_multiple=1"));
+        assert!(!live_off_args.iter().any(|a| a == "--hr-seek=yes"));
     }
 
     #[test]
@@ -3406,7 +3419,7 @@ mod tests {
         assert!(chain.contains("volume=-2dB"));
         assert!(chain.contains("highpass=f=80"));
         assert!(chain.contains("equalizer=f=2000:t=q:w=1.4:g=3"));
-        assert!(chain.contains("dynaudnorm=f=150:g=15:p=0.9"));
+        assert!(chain.contains("dynaudnorm=f=50:g=7:p=0.9"));
         assert!(chain.contains("crossfeed=strength=0.45:range=0.5"));
 
         // Bypass skips preamp + EQ bands while keeping spatial + loudnorm

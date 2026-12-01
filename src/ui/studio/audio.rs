@@ -384,7 +384,7 @@ fn render_dub_and_loudnorm_pane(frame: &mut Frame, area: Rect, state: &mut AppSt
             Span::styled(" Night Loudnorm [n]: ", Style::default().fg(theme.text_dim)),
             Span::styled(
                 if loudnorm_on {
-                    "ON  (dynaudnorm f=150 active)"
+                    "ON  (dynaudnorm f=50 active)"
                 } else {
                     "OFF (Bit-Exact Unprocessed)"
                 },

@@ -3972,6 +3972,12 @@ pub fn play_options_modal_rect(frame_area: Rect) -> Rect {
     clamped_centered_rect(frame_area, 2, 1, 96, 156, 26, 40)
 }
 
+/// Content-fitted centered bounding box for the Confirm Exit modal so the prompt and
+/// 3-row bordered Exit/Cancel buttons never collapse on compact terminals.
+pub fn confirm_quit_modal_rect(frame_area: Rect) -> Rect {
+    clamped_centered_rect(frame_area, 4, 2, 72, 78, 10, 11)
+}
+
 /// Exact bounds of active modal overlay so underlying native Kitty thumbnails aren't drawn over it.
 pub fn active_modal_rect(frame_area: Rect, overlay: ActiveOverlay) -> Option<Rect> {
     let (px, py) = match overlay {
@@ -3991,7 +3997,7 @@ pub fn active_modal_rect(frame_area: Rect, overlay: ActiveOverlay) -> Option<Rec
         ActiveOverlay::Cast => (68, 60),
         ActiveOverlay::Download => (68, 52),
         ActiveOverlay::Update => (78, 74),
-        ActiveOverlay::ConfirmQuit => (50, 30),
+        ActiveOverlay::ConfirmQuit => return Some(confirm_quit_modal_rect(frame_area)),
     };
     Some(centered_rect(px, py, frame_area))
 }

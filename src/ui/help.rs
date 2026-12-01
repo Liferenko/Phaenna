@@ -799,9 +799,11 @@ fn confirm_quit_rows(modal_area: Rect) -> [Rect; 3] {
         modal_area.width.saturating_sub(2),
         modal_area.height.saturating_sub(2),
     );
+    let v_margin = if inner.height >= 8 { 1 } else { 0 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .margin(1)
+        .horizontal_margin(1)
+        .vertical_margin(v_margin)
         .constraints([
             Constraint::Min(2),
             Constraint::Length(3),
@@ -1018,6 +1020,29 @@ mod tests {
         assert!(text.contains("Do you want to exit Phaenna?"));
         assert!(text.contains("Exit Phaenna (y)"));
         assert!(text.contains("Cancel (n)"));
+        assert!(text.contains("to cancel."));
+
+        // Compact terminals (e.g. 100x28 and 80x24) must still give the bordered buttons
+        // 3 rows so labels never vanish and the prompt line never clips.
+        for (w, h) in [(100u16, 28u16), (80u16, 24u16)] {
+            let compact = Rect::new(0, 0, w, h);
+            let (c_exit, c_cancel) = confirm_quit_button_rects(compact);
+            assert_eq!(c_exit.height, 3, "exit button collapsed at {w}x{h}");
+            assert_eq!(c_cancel.height, 3, "cancel button collapsed at {w}x{h}");
+
+            let mut c_term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            c_term.draw(|f| render_confirm_quit_modal(f, &st)).unwrap();
+            let c_text: String = c_term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(c_text.contains("Exit Phaenna (y)"), "missing exit label at {w}x{h}");
+            assert!(c_text.contains("Cancel (n)"), "missing cancel label at {w}x{h}");
+            assert!(c_text.contains("to cancel."), "prompt clipped at {w}x{h}");
+        }
     }
 
     #[test]

@@ -238,6 +238,10 @@ pub struct PlayOptions {
     pub local_file: Option<PathBuf>,
     pub quality_format: String,
     pub cookies_path: Option<PathBuf>,
+    /// Whether `yt-dlp` should send `--mark-watched`. Disabled when a YouTube brand profile is active
+    /// so watch history doesn't leak onto the personal channel (Phaenna's `WatchtimeTracker` already
+    /// syncs watch history & progress to the brand channel with `X-Goog-PageId`).
+    pub mark_watched: bool,
     pub start_pos: Option<f64>,
     pub ipc_socket: Option<String>,
     pub subtitles_enabled: bool,
@@ -2820,7 +2824,9 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
                         "ytdl-raw-options-append=cookies={}",
                         cpath.to_string_lossy()
                     ));
-                    flags.push("ytdl-raw-options-append=mark-watched=".to_string());
+                    if opts.mark_watched {
+                        flags.push("ytdl-raw-options-append=mark-watched=".to_string());
+                    }
                 }
             }
         }
@@ -3080,6 +3086,7 @@ mod tests {
             local_file: None,
             quality_format: "bestvideo[height<=1080]+bestaudio/best".to_string(),
             cookies_path: None,
+            mark_watched: true,
             start_pos: Some(42.5),
             ipc_socket: Some("/tmp/yt-test.sock".to_string()),
             subtitles_enabled: true,
@@ -3177,6 +3184,7 @@ mod tests {
             local_file: None,
             quality_format: "bestvideo[height<=?4320][vcodec^=av01]+bestaudio/best".to_string(),
             cookies_path: None,
+            mark_watched: true,
             start_pos: Some(18.0),
             ipc_socket: Some("/tmp/phaenna-mpv.sock".to_string()),
             subtitles_enabled: true,
@@ -3238,6 +3246,7 @@ mod tests {
             local_file: None,
             quality_format: "best[height<=?1080][vcodec!^=av01][protocol^=m3u8]/best".to_string(),
             cookies_path: None,
+            mark_watched: true,
             start_pos: Some(120.0),
             ipc_socket: None,
             subtitles_enabled: false,
@@ -3306,6 +3315,7 @@ mod tests {
             local_file: None,
             quality_format: "bestvideo[height<=?720]+bestaudio/best".to_string(),
             cookies_path: None,
+            mark_watched: true,
             start_pos: None,
             ipc_socket: None,
             subtitles_enabled: false,
@@ -3478,6 +3488,7 @@ mod tests {
             local_file: None,
             quality_format: "bestvideo+bestaudio/best".to_string(),
             cookies_path: None,
+            mark_watched: true,
             start_pos: None,
             ipc_socket: None,
             subtitles_enabled: false,
@@ -3528,6 +3539,7 @@ mod tests {
             local_file: None,
             quality_format: "bestaudio/best".to_string(),
             cookies_path: None,
+            mark_watched: true,
             start_pos: None,
             ipc_socket: Some("/tmp/phaenna-music.sock".to_string()),
             subtitles_enabled: false,

@@ -156,6 +156,13 @@ pub enum AppMessage {
     },
     AuthSignedIn(GoogleAccountSession),
     AuthRefreshed(GoogleAccountSession),
+    AuthProfilesSynced {
+        account_id: String,
+        profiles: Vec<crate::services::auth::YoutubeProfile>,
+        active_profile_page_id: Option<String>,
+        updated: bool,
+        manual: bool,
+    },
     AuthFailed(String),
 
     // Non-Blocking Playback & IPC Telemetry

@@ -570,19 +570,12 @@ fn render_top_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // Keeps the full login handle visible without getting truncated by category pills!
     if row0.height > 0 {
         let acct_text = if let Some(acct) = state.auth_vault.active_account() {
-            let handle = acct
-                .channel_handle
-                .as_deref()
-                .filter(|h| !h.is_empty())
-                .map(|h| {
-                    if !acct.display_name.is_empty() && acct.display_name != *h {
-                        format!("{h} · {}", acct.display_name)
-                    } else {
-                        h.to_string()
-                    }
-                })
-                .unwrap_or_else(|| acct.display_name.clone());
-            format!(" [OK] Signed in: {handle} ")
+            let label = acct.active_channel_label();
+            if acct.active_profile().is_some() {
+                format!(" [OK] Signed in: {label} (Brand) ")
+            } else {
+                format!(" [OK] Signed in: {label} ")
+            }
         } else {
             " [L] Sign in to YouTube ".to_string()
         };

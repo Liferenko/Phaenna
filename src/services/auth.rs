@@ -109,6 +109,15 @@ impl AuthCapabilities {
     }
 }
 
+/// A YouTube Brand Channel / Profile accessible under a signed-in Google login via `X-Goog-PageId`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct YoutubeProfile {
+    pub page_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub handle: Option<String>,
+}
+
 /// Persistent Google + YouTube account credentials stored solely inside Phaenna's vault.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GoogleAccountSession {
@@ -134,9 +143,81 @@ pub struct GoogleAccountSession {
     pub netscape_cookies: Option<String>,
     pub added_at: i64,
     pub last_refreshed: i64,
+    #[serde(default)]
+    pub profiles: Vec<YoutubeProfile>,
+    #[serde(default)]
+    pub active_profile_page_id: Option<String>,
+    #[serde(default)]
+    pub profiles_checked: bool,
 }
 
 impl GoogleAccountSession {
+    /// Returns the currently selected YouTube Brand Profile, or `None` when using the personal channel.
+    pub fn active_profile(&self) -> Option<&YoutubeProfile> {
+        let id = self.active_profile_page_id.as_deref()?;
+        self.profiles.iter().find(|p| p.page_id == id)
+    }
+
+    /// Cycle through the personal channel (`None`) and each discovered YouTube brand profile.
+    pub fn cycle_profile(&mut self) -> Option<&YoutubeProfile> {
+        if self.profiles.is_empty() {
+            self.active_profile_page_id = None;
+            return None;
+        }
+        let next_idx = match self.active_profile_page_id.as_deref() {
+            None => Some(0),
+            Some(cur) => match self.profiles.iter().position(|p| p.page_id == cur) {
+                Some(idx) if idx + 1 < self.profiles.len() => Some(idx + 1),
+                _ => None,
+            },
+        };
+        self.active_profile_page_id = next_idx.map(|i| self.profiles[i].page_id.clone());
+        self.active_profile()
+    }
+
+    /// Select a specific YouTube brand profile by `page_id`, or `None` for the personal channel.
+    #[allow(dead_code)]
+    pub fn select_profile(&mut self, page_id: Option<&str>) -> bool {
+        match page_id {
+            None => {
+                let changed = self.active_profile_page_id.is_some();
+                self.active_profile_page_id = None;
+                changed
+            }
+            Some(pid) => {
+                if self.profiles.iter().any(|p| p.page_id == pid) {
+                    let changed = self.active_profile_page_id.as_deref() != Some(pid);
+                    self.active_profile_page_id = Some(pid.to_string());
+                    changed
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// Concise display label for the currently active channel (brand profile if selected, else personal).
+    pub fn active_channel_label(&self) -> String {
+        if let Some(profile) = self.active_profile() {
+            if let Some(ref handle) = profile.handle {
+                if !handle.is_empty() && profile.name != *handle {
+                    return format!("{handle} · {}", profile.name);
+                }
+            }
+            return profile.name.clone();
+        }
+        self.channel_handle
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            .map(|h| {
+                if !self.display_name.is_empty() && self.display_name != *h {
+                    format!("{h} · {}", self.display_name)
+                } else {
+                    h.to_string()
+                }
+            })
+            .unwrap_or_else(|| self.display_name.clone())
+    }
     /// True when an OAuth2 access token expires within 90 seconds (or is already expired).
     pub fn is_token_expiring(&self, now_unix: i64) -> bool {
         matches!(self.expires_at, Some(exp) if now_unix >= exp - 90)
@@ -305,6 +386,11 @@ impl AuthVault {
     pub fn active_account(&self) -> Option<&GoogleAccountSession> {
         let active_id = self.active_account_id.as_deref()?;
         self.accounts.iter().find(|a| a.account_id == active_id)
+    }
+
+    pub fn active_account_mut(&mut self) -> Option<&mut GoogleAccountSession> {
+        let active_id = self.active_account_id.as_deref()?;
+        self.accounts.iter_mut().find(|a| a.account_id == active_id)
     }
 
     pub fn is_authenticated(&self) -> bool {
@@ -659,6 +745,9 @@ fn build_first_party_session(
         netscape_cookies,
         added_at: now,
         last_refreshed: now,
+        profiles: Vec::new(),
+        active_profile_page_id: None,
+        profiles_checked: false,
     }
 }
 
@@ -2414,6 +2503,9 @@ pub async fn run_oauth_pkce_signin(
         netscape_cookies: None,
         added_at: now,
         last_refreshed: now,
+        profiles: Vec::new(),
+        active_profile_page_id: None,
+        profiles_checked: false,
     })
 }
 
@@ -2547,6 +2639,172 @@ pub fn extract_account_menu_identity(
     (name, handle, email)
 }
 
+fn find_page_id_token(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::Object(map) => {
+            if let Some(pid) = map
+                .get("pageIdToken")
+                .and_then(|t| t.get("pageId"))
+                .and_then(|p| p.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(pid.to_string());
+            }
+            for child in map.values() {
+                if let Some(found) = find_page_id_token(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        serde_json::Value::Array(arr) => arr.iter().find_map(find_page_id_token),
+        _ => None,
+    }
+}
+
+/// Extract YouTube Brand Profiles from an `/account/accounts_list` response.
+///
+/// Returns `(saw_account_item, profiles)` where `saw_account_item` is `true` whenever YouTube
+/// returned at least one `accountItem` node (proving the login cookies were valid). Brand channels
+/// carry a `pageIdToken.pageId` and are collected; the personal channel has no page ID and is skipped.
+fn extract_account_menu_profiles(root: &serde_json::Value) -> (bool, Vec<YoutubeProfile>) {
+    fn text_of(v: &serde_json::Value) -> Option<String> {
+        if let Some(s) = v.get("simpleText").and_then(|x| x.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if let Some(runs) = v.get("runs").and_then(|x| x.as_array()) {
+            let joined: String = runs
+                .iter()
+                .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                .collect();
+            let trimmed = joined.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    }
+
+    fn walk(
+        v: &serde_json::Value,
+        saw_account_item: &mut bool,
+        out: &mut Vec<YoutubeProfile>,
+    ) {
+        match v {
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    walk(item, saw_account_item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                if let Some(item) = map.get("accountItem").and_then(|x| x.as_object()) {
+                    *saw_account_item = true;
+                    let page_id = item
+                        .get("serviceEndpoint")
+                        .and_then(find_page_id_token);
+                    if let Some(page_id) = page_id {
+                        if !out.iter().any(|p| p.page_id == page_id) {
+                            let name = item
+                                .get("accountName")
+                                .and_then(text_of)
+                                .unwrap_or_else(|| page_id.clone());
+                            let handle = item
+                                .get("channelHandle")
+                                .and_then(text_of)
+                                .filter(|h| h.starts_with('@'));
+                            out.push(YoutubeProfile {
+                                page_id,
+                                name,
+                                handle,
+                            });
+                        }
+                    }
+                }
+                for child in map.values() {
+                    walk(child, saw_account_item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut saw_account_item = false;
+    let mut out = Vec::new();
+    walk(root, &mut saw_account_item, &mut out);
+    (saw_account_item, out)
+}
+
+/// Apply discovered brand profiles to a session only when YouTube returned a valid account list.
+fn apply_discovered_profiles(
+    session: &mut GoogleAccountSession,
+    saw_account_item: bool,
+    profiles: Vec<YoutubeProfile>,
+) -> bool {
+    if !saw_account_item {
+        return false;
+    }
+    if session
+        .active_profile_page_id
+        .as_ref()
+        .is_some_and(|id| !profiles.iter().any(|p| &p.page_id == id))
+    {
+        session.active_profile_page_id = None;
+    }
+    session.profiles = profiles;
+    session.profiles_checked = true;
+    true
+}
+
+/// Discover YouTube Brand Profiles for a cookie-authenticated Google login via `/account/accounts_list`.
+/// Returns `true` when YouTube returned a valid authenticated channel list and updated `session`.
+pub async fn discover_brand_profiles(
+    client: &reqwest::Client,
+    session: &mut GoogleAccountSession,
+) -> bool {
+    let Some(sapisid) = session.sapisid().map(str::to_string) else {
+        return false;
+    };
+    let Some(cookie_hdr) = session.cookie_header() else {
+        return false;
+    };
+    let hash = compute_sapisidhash(&sapisid, "https://www.youtube.com", now_unix_secs());
+    let payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20251015.01.00"
+            }
+        }
+    });
+
+    if let Ok(resp) = client
+        .post("https://www.youtube.com/youtubei/v1/account/accounts_list?prettyPrint=false")
+        .timeout(std::time::Duration::from_secs(10))
+        .header(USER_AGENT, PHAENNA_USER_AGENT)
+        .header(AUTHORIZATION, format!("SAPISIDHASH {hash}"))
+        .header(COOKIE, cookie_hdr)
+        .header("Origin", "https://www.youtube.com")
+        .header("X-Origin", "https://www.youtube.com")
+        .header("X-YouTube-Client-Name", "1")
+        .header("X-YouTube-Client-Version", "2.20251015.01.00")
+        .json(&payload)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                let (saw_account_item, profiles) = extract_account_menu_profiles(&val);
+                return apply_discovered_profiles(session, saw_account_item, profiles);
+            }
+        }
+    }
+    false
+}
+
 async fn hydrate_innertube_identity(client: &reqwest::Client, session: &mut GoogleAccountSession) {
     let Some(sapisid) = session.sapisid().map(str::to_string) else {
         return;
@@ -2563,6 +2821,8 @@ async fn hydrate_innertube_identity(client: &reqwest::Client, session: &mut Goog
             }
         }
     });
+
+    discover_brand_profiles(client, session).await;
 
     if let Ok(resp) = client
         .post("https://www.youtube.com/youtubei/v1/account/account_menu")
@@ -2637,6 +2897,9 @@ mod tests {
             netscape_cookies: None,
             added_at: 100,
             last_refreshed: 100,
+            profiles: Vec::new(),
+            active_profile_page_id: None,
+            profiles_checked: false,
         });
         vault.upsert_session(GoogleAccountSession {
             account_id: "yt:two@gmail.com".into(),
@@ -2653,6 +2916,9 @@ mod tests {
             netscape_cookies: None,
             added_at: 200,
             last_refreshed: 200,
+            profiles: Vec::new(),
+            active_profile_page_id: None,
+            profiles_checked: false,
         });
 
         vault.save_to_path(&vault_path).unwrap();
@@ -2807,6 +3073,9 @@ mod tests {
             netscape_cookies: None,
             added_at: 1,
             last_refreshed: 1,
+            profiles: Vec::new(),
+            active_profile_page_id: None,
+            profiles_checked: false,
         };
         let caps = cookie_session.capabilities();
         assert!(caps.innertube_cookies);
@@ -2830,6 +3099,9 @@ mod tests {
             netscape_cookies: None,
             added_at: 1,
             last_refreshed: 1,
+            profiles: Vec::new(),
+            active_profile_page_id: None,
+            profiles_checked: false,
         };
         let ocaps = oauth_session.capabilities();
         assert!(!ocaps.innertube_cookies);
@@ -2968,5 +3240,125 @@ mod tests {
         assert_eq!(jar.get("LOGIN_INFO").map(String::as_str), Some("ff_login"));
         assert!(!jar.contains_key("IGNORE"));
         assert!(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tff_sapi"));
+    }
+
+    #[test]
+    fn test_profile_extraction_cycling_and_edge_case_guards() {
+        let accounts_list = serde_json::json!({
+            "actions": [{
+                "accountItem": {
+                    "accountName": { "simpleText": "Primary" },
+                    "isSelected": true,
+                    "serviceEndpoint": {
+                        "selectActiveIdentityEndpoint": {
+                            "supportedTokens": [{ "accountStateToken": { "hasChannel": true } }]
+                        }
+                    }
+                }
+            }, {
+                "accountItem": {
+                    "accountName": { "simpleText": "Brand One" },
+                    "channelHandle": { "simpleText": "@brandone" },
+                    "serviceEndpoint": {
+                        "selectActiveIdentityEndpoint": {
+                            "supportedTokens": [
+                                { "accountStateToken": { "hasChannel": true } },
+                                { "pageIdToken": { "pageId": "PAGE_A" } }
+                            ]
+                        }
+                    }
+                }
+            }, {
+                "accountItem": {
+                    "accountName": { "simpleText": "Brand Two" },
+                    "serviceEndpoint": {
+                        "selectActiveIdentityEndpoint": {
+                            "supportedTokens": [{ "pageIdToken": { "pageId": "PAGE_B" } }]
+                        }
+                    }
+                }
+            }, {
+                "accountItem": {
+                    "accountName": { "simpleText": "Brand One Dup" },
+                    "serviceEndpoint": {
+                        "selectActiveIdentityEndpoint": {
+                            "supportedTokens": [{ "pageIdToken": { "pageId": "PAGE_A" } }]
+                        }
+                    }
+                }
+            }]
+        });
+
+        let (saw, profiles) = extract_account_menu_profiles(&accounts_list);
+        assert!(saw);
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].page_id, "PAGE_A");
+        assert_eq!(profiles[0].name, "Brand One");
+        assert_eq!(profiles[0].handle.as_deref(), Some("@brandone"));
+        assert_eq!(profiles[1].page_id, "PAGE_B");
+        assert_eq!(profiles[1].name, "Brand Two");
+        assert_eq!(profiles[1].handle, None);
+
+        let mut sess = GoogleAccountSession {
+            account_id: "yt:one@gmail.com".into(),
+            email: "one@gmail.com".into(),
+            display_name: "Primary".into(),
+            channel_id: None,
+            channel_handle: Some("@primary".into()),
+            avatar_url: None,
+            auth_kind: AuthKind::FirstParty,
+            access_token: None,
+            refresh_token: None,
+            expires_at: None,
+            cookies: HashMap::new(),
+            netscape_cookies: None,
+            added_at: 1,
+            last_refreshed: 1,
+            profiles: Vec::new(),
+            active_profile_page_id: None,
+            profiles_checked: false,
+        };
+
+        assert!(apply_discovered_profiles(&mut sess, saw, profiles));
+        assert!(sess.profiles_checked);
+        assert!(sess.active_profile().is_none());
+        assert_eq!(sess.active_channel_label(), "@primary · Primary");
+
+        assert_eq!(sess.cycle_profile().map(|p| p.page_id.as_str()), Some("PAGE_A"));
+        assert_eq!(sess.active_channel_label(), "@brandone · Brand One");
+        assert_eq!(sess.cycle_profile().map(|p| p.page_id.as_str()), Some("PAGE_B"));
+        assert_eq!(sess.active_channel_label(), "Brand Two");
+        assert!(sess.cycle_profile().is_none());
+
+        // Direct selection
+        assert!(sess.select_profile(Some("PAGE_B")));
+        assert_eq!(sess.active_profile().map(|p| p.page_id.as_str()), Some("PAGE_B"));
+
+        // Edge-case guard 1: unauthenticated / empty JSON (saw_account_item == false) must NOT wipe saved profiles
+        let (saw_empty, empty_profiles) = extract_account_menu_profiles(&serde_json::json!({}));
+        assert!(!saw_empty);
+        assert!(!apply_discovered_profiles(&mut sess, saw_empty, empty_profiles));
+        assert_eq!(sess.profiles.len(), 2);
+        assert_eq!(sess.active_profile_page_id.as_deref(), Some("PAGE_B"));
+
+        // Edge-case guard 2: valid personal-only response (saw_account_item == true, 0 brand profiles) clears deleted brand channels
+        let personal_only = serde_json::json!({
+            "actions": [{
+                "accountItem": {
+                    "accountName": { "simpleText": "Primary" },
+                    "serviceEndpoint": {
+                        "selectActiveIdentityEndpoint": {
+                            "supportedTokens": [{ "accountStateToken": { "hasChannel": true } }]
+                        }
+                    }
+                }
+            }]
+        });
+        let (saw_personal, no_brands) = extract_account_menu_profiles(&personal_only);
+        assert!(saw_personal);
+        assert!(no_brands.is_empty());
+        assert!(apply_discovered_profiles(&mut sess, saw_personal, no_brands));
+        assert!(sess.profiles.is_empty());
+        assert!(sess.active_profile_page_id.is_none());
     }
 }

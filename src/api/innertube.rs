@@ -72,6 +72,9 @@ pub fn apply_innertube_auth_headers(
         req = req
             .header(AUTHORIZATION, format!("SAPISIDHASH {hash}"))
             .header(COOKIE, cookie_hdr);
+        if let Some(profile) = session.active_profile() {
+            req = req.header("X-Goog-PageId", &profile.page_id);
+        }
     } else if let Some(ref token) = session.access_token {
         req = req.header(AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -3380,7 +3383,8 @@ pub async fn report_youtube_watch_progress(
         }
     }
 
-    if is_initial_start && !reported {
+    let has_brand_profile = session.and_then(|s| s.active_profile()).is_some();
+    if is_initial_start && !reported && !has_brand_profile {
         if let Some(cpath) = cookies_path.filter(|p| p.exists()) {
             if let Some(ytdlp_bin) = crate::api::player::find_binary("yt-dlp") {
                 if let Ok(_permit) = crate::api::ytdlp::YTDLP_SEM.acquire().await {

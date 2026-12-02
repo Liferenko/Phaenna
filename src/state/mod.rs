@@ -1316,6 +1316,15 @@ pub enum SettingsHit {
     DropdownNoop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginHit {
+    Tab(usize),
+    AccountRow(usize),
+    CycleProfile,
+    SyncProfiles,
+    GuestMode,
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsDropdownState {
     pub action: crate::ui::settings::HubActionId,
@@ -1736,6 +1745,7 @@ pub struct AppState {
     pub update_modal_close_hitbox: Option<Rect>,
     pub settings_hitboxes: Vec<(Rect, SettingsHit)>,
     pub settings_dropdown: Option<SettingsDropdownState>,
+    pub login_hitboxes: Vec<(Rect, LoginHit)>,
     pub update_status: Option<String>,
     pub update_progress: f32,
     pub is_checking_update: bool,
@@ -1985,6 +1995,7 @@ impl AppState {
             update_modal_close_hitbox: None,
             settings_hitboxes: Vec::new(),
             settings_dropdown: None,
+            login_hitboxes: Vec::new(),
             update_status: None,
             update_progress: 0.0,
             is_checking_update: false,

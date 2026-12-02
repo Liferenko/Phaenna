@@ -87,18 +87,20 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] Sprout & Savage Mode Picker: Choose Sprout Mode on startup for a clean, minimal, jargon-free interface, or Savage Mode for the full multi-page studio and power controls. You can switch between Sprout and Savage anytime in Settings.",
-    "[NEW] Streamlined Sprout Mode Experience: Removes Feature Spotlight for a bigger video grid, introduces a single-page Playback Presets popup (Eco / Balanced / Quality with stretched symmetrical Thermal & Resource Budget bars, Resolution, Subtitles, 12-preset Sound & EQ dropdown, and Night Audio), simplifies Settings into plain-English controls, and uses a spacious 2-column Video Detail layout.",
-    "[NEW] 2-Step Video & Music Downloader: Press D on any video or YouTube Music song to pick Resolution, File Format (MP4, MKV, WebM or MP3, M4A, Opus, FLAC), Audio Quality (320 / 192 / 128 kbps), Subtitles, Chapters, or Cover Art & Metadata before downloading.",
-    "[IMPROVED] Redesigned 5-Page Savage Playback Studio: Removed the redundant Stream & Net tab, moved Target Resolution into Quality & GPU, replaced profile chips with an 8-preset Profiles dropdown (Cinema, Sports, Anime, Tutorials/Code, Gaming, Podcasts, HDR Showcase, Battery Saver), streamlined the GPU tuning matrix to 7 high-impact plain-English settings, moved 10-Band EQ presets into a clean dropdown to stretch the EQ fader bars taller, retuned Quality mode to run noticeably cooler with the same sharp picture, and merged redesigned Network Protection & Buffer controls into Stream & Network.",
-    "[IMPROVED] Full Mouse Support in Calendar & Settings Hub: Upload Radar Calendar now supports clicking day tabs, week arrows, filter pills, list rows, double-clicking to play, scrolling long days, clicking Live Preview action buttons, and right-clicking for the Video Context Menu — with all keybind clutter removed. Settings / Fuzzy Command Hub now supports mouse clicks, wheel scrolling, and real clickable dropdown menus.",
-    "[IMPROVED] Cleaner Detail Deck & Scrollable 2-Tab Update Modal: Removed duplicate badges and metrics from Detail Deck across both modes, added a permanent Community Shoutouts tab honoring every contributor across all patches, and made both Update Info and Shoutouts smoothly scrollable.",
-    "[FIXED] Instant Audio on Rewind & Compact Exit Modal: Fixed the 2-3 second audio delay after pressing j to rewind, fixed missing button labels on compact Confirm Exit popups, and fixed post-update popups so they always display the complete release notes.",
+    "[NEW] YouTube & YouTube Music Brand Profile Switching: Switch between your personal YouTube channel and any brand channels under the same Google login right inside Phaenna. Feeds, subscriptions, playlists, likes, comments, YouTube Music, and watch history all follow your active brand channel cleanly without leaking views onto your personal channel. How to use: Press [L] (or click your account pill in the top-left bar) to open the Account Hub, then press [m] or click [Switch Profile (m)] to cycle between Personal and Brand channels. Already signed in? Phaenna automatically checks for your brand channels once in the background, or click [Sync (r)] / press [r] anytime to refresh them.",
+    "[FIXED] Sharp Full-Resolution Thumbnails in libghostty / Ghostty on Windows: Automatically enables the Kitty graphics protocol in Ghostty/libghostty terminals on Windows instead of falling back to pixelated half-blocks (while safely skipping raw Kitty escapes inside tmux or screen), and updates image cache flushing to check the active graphics protocol so stale thumbnails never linger.",
+    "[IMPROVED] Full Mouse Support in Account Hub & Live Channel Indicator: Click tabs, linked account rows, [Switch Profile (m)], [Sync (r)], and [Guest (g)] directly with your mouse inside the [L] Account Hub, and see your active brand channel name right in the top bar and Settings.",
+    "[IMPROVED] Sprout Mode Detail Deck & Startup Mode Picker Polish: Opening a video in Sprout Mode now focuses the video thumbnail immediately (press Enter or left-click the Ambilight thumbnail to play right away), and the startup Sprout/Savage Mode Picker has cleaner alignment, colors, and copy.",
 ];
 
 /// Permanent Community Shoutouts & Contributors credited in the Update Modal's Shoutouts tab.
 /// Names here are permanent and never removed across future releases.
 pub const COMMUNITY_SHOUTOUTS: &[(&str, &str, &str)] = &[
+    (
+        "@ppaauuoo",
+        "v2.0.1",
+        "Contributed the fix for sharp full-resolution Kitty thumbnails in libghostty on Windows and pioneered YouTube brand channel profile switching via accounts_list + X-Goog-PageId (PR #6).",
+    ),
     (
         "@phamTuan207",
         "v1.7 & v1.9.2",

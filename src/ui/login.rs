@@ -11,7 +11,7 @@ use crate::services::auth::{
     BrowserCatalogEntry, BrowserSignInEngine, LoginStep, LoginTab,
     GOOGLE_YOUTUBE_SERVICE_LOGIN_URL,
 };
-use crate::state::{centered_rect, ActiveOverlay, AppState};
+use crate::state::{centered_rect, ActiveOverlay, AppState, LoginHit};
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -20,16 +20,18 @@ use ratatui::{
     Frame,
 };
 
-pub fn render_login_modal(frame: &mut Frame, state: &AppState) {
+pub fn render_login_modal(frame: &mut Frame, state: &mut AppState) {
+    state.login_hitboxes.clear();
     let theme = state.base_theme();
     let area = crate::state::active_modal_rect(frame.area(), ActiveOverlay::Login)
         .unwrap_or_else(|| centered_rect(84, 78, frame.area()));
     frame.render_widget(Clear, area);
 
-    let ui = &state.login_ui;
-    let status_pill = if ui.busy
+    let step = state.login_ui.step;
+    let tab = state.login_ui.tab;
+    let status_pill = if state.login_ui.busy
         || matches!(
-            ui.step,
+            step,
             LoginStep::AwaitingBrowserPopup | LoginStep::AwaitingOAuthPkce
         ) {
         " SIGNING IN "
@@ -68,10 +70,10 @@ pub fn render_login_modal(frame: &mut Frame, state: &AppState) {
 
     render_tab_bar(frame, chunks[0], state);
 
-    match ui.step {
+    match step {
         LoginStep::AwaitingBrowserPopup => render_awaiting_browser_popup(frame, chunks[1], state),
         LoginStep::AwaitingOAuthPkce => render_awaiting_oauth_pkce(frame, chunks[1], state),
-        LoginStep::Hub => match ui.tab {
+        LoginStep::Hub => match tab {
             LoginTab::Accounts => render_accounts_tab(frame, chunks[1], state),
             LoginTab::BrowserPopup => render_browser_popup_tab(frame, chunks[1], state),
             LoginTab::CookieImport => render_cookie_import_tab(frame, chunks[1], state),
@@ -82,13 +84,14 @@ pub fn render_login_modal(frame: &mut Frame, state: &AppState) {
     render_status_banner(frame, chunks[2], state);
 }
 
-fn render_tab_bar(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_tab_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let theme = state.base_theme();
     let active_tab = state.login_ui.tab;
     let compact = area.width < 82;
     let locked = state.login_ui.step != LoginStep::Hub;
 
     let mut spans = Vec::new();
+    let mut cur_x = area.x;
     for (idx, tab) in LoginTab::ALL.iter().enumerate() {
         let is_active = *tab == active_tab;
         let lbl = if compact {
@@ -96,6 +99,17 @@ fn render_tab_bar(frame: &mut Frame, area: Rect, state: &AppState) {
         } else {
             format!(" [{}] {} ", tab.shortcut(), tab.label())
         };
+        let w = lbl.chars().count() as u16;
+        if !locked && cur_x < area.x + area.width {
+            let clamped_w = w.min((area.x + area.width).saturating_sub(cur_x));
+            if clamped_w > 0 {
+                state.login_hitboxes.push((
+                    Rect::new(cur_x, area.y, clamped_w, 1),
+                    LoginHit::Tab(idx),
+                ));
+            }
+        }
+        cur_x = cur_x.saturating_add(w);
         let st = if is_active {
             Style::default()
                 .fg(theme.primary)
@@ -108,6 +122,7 @@ fn render_tab_bar(frame: &mut Frame, area: Rect, state: &AppState) {
         spans.push(Span::styled(lbl, st));
         if idx + 1 < LoginTab::ALL.len() {
             spans.push(Span::styled("│", Style::default().fg(theme.divider)));
+            cur_x = cur_x.saturating_add(1);
         }
     }
 
@@ -147,10 +162,10 @@ fn capability_spans(caps: AuthCapabilities, dim_color: Color) -> Vec<Span<'stati
     spans
 }
 
-fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let theme = state.base_theme();
     let identity_h = if state.auth_vault.is_authenticated() {
-        9
+        10
     } else {
         8
     };
@@ -159,7 +174,7 @@ fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         .constraints([Constraint::Length(identity_h), Constraint::Min(4)])
         .split(area);
 
-    if let Some(active) = state.auth_vault.active_account() {
+    if let Some(active) = state.auth_vault.active_account().cloned() {
         let ttl_str = match active.token_ttl_secs(now_unix_secs()) {
             Some(secs) if secs > 60 => format!("Valid ~{}m (Auto-refreshing)", secs / 60),
             Some(_) => "Refreshing soon (auto)".to_string(),
@@ -179,6 +194,7 @@ fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(Color::Green));
+        let card_inner = profile_blk.inner(vchunks[0]);
 
         let mut cap_line = vec![Span::styled(
             "  Access    : ",
@@ -186,11 +202,69 @@ fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         )];
         cap_line.extend(capability_spans(active.capabilities(), theme.text_dim));
 
+        let channel_prefix = "  Channel   : ";
+        let (channel_value, channel_color) = if let Some(profile) = active.active_profile() {
+            let label = match profile.handle.as_deref() {
+                Some(h) if !h.is_empty() && h != profile.name => {
+                    format!("{} ({h}) · Brand", profile.name)
+                }
+                _ => format!("{} · Brand", profile.name),
+            };
+            (label, theme.primary)
+        } else if !active.profiles.is_empty() {
+            (
+                format!("Personal ({} brand available)", active.profiles.len()),
+                theme.text,
+            )
+        } else {
+            ("Personal".to_string(), theme.text)
+        };
+        let switch_btn = " [Switch Profile (m)] ";
+        let sync_btn = " [Sync (r)] ";
+        let guest_btn = " [Guest (g)] ";
+
+        // Register clickable buttons on line index 1 of card_inner ("Channel : ...")
+        if card_inner.height >= 2 {
+            let btn_y = card_inner.y + 1;
+            let mut bx = card_inner
+                .x
+                .saturating_add(channel_prefix.chars().count() as u16)
+                .saturating_add(channel_value.chars().count() as u16)
+                .saturating_add(2);
+            let max_x = card_inner.x.saturating_add(card_inner.width);
+            if bx < max_x {
+                let sw = (switch_btn.chars().count() as u16).min(max_x.saturating_sub(bx));
+                if sw > 0 {
+                    state
+                        .login_hitboxes
+                        .push((Rect::new(bx, btn_y, sw, 1), LoginHit::CycleProfile));
+                }
+                bx = bx.saturating_add(switch_btn.chars().count() as u16 + 1);
+            }
+            if bx < max_x {
+                let syw = (sync_btn.chars().count() as u16).min(max_x.saturating_sub(bx));
+                if syw > 0 {
+                    state
+                        .login_hitboxes
+                        .push((Rect::new(bx, btn_y, syw, 1), LoginHit::SyncProfiles));
+                }
+                bx = bx.saturating_add(sync_btn.chars().count() as u16 + 1);
+            }
+            if bx < max_x {
+                let gw = (guest_btn.chars().count() as u16).min(max_x.saturating_sub(bx));
+                if gw > 0 {
+                    state
+                        .login_hitboxes
+                        .push((Rect::new(bx, btn_y, gw, 1), LoginHit::GuestMode));
+                }
+            }
+        }
+
         let profile_lines = vec![
             Line::from(vec![
                 Span::styled("  Account   : ", Style::default().fg(theme.text_dim)),
                 Span::styled(
-                    &active.display_name,
+                    active.display_name.clone(),
                     Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
@@ -203,8 +277,32 @@ fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
                 ),
             ]),
             Line::from(vec![
+                Span::styled(channel_prefix, Style::default().fg(theme.text_dim)),
+                Span::styled(
+                    channel_value,
+                    Style::default()
+                        .fg(channel_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    switch_btn,
+                    Style::default()
+                        .fg(if active.profiles.is_empty() {
+                            theme.text_dim
+                        } else {
+                            theme.secondary
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+                Span::styled(sync_btn, Style::default().fg(theme.accent)),
+                Span::raw(" "),
+                Span::styled(guest_btn, Style::default().fg(theme.text_dim)),
+            ]),
+            Line::from(vec![
                 Span::styled("  Email     : ", Style::default().fg(theme.text_dim)),
-                Span::styled(&active.email, Style::default().fg(theme.text)),
+                Span::styled(active.email.clone(), Style::default().fg(theme.text)),
             ]),
             Line::from(vec![
                 Span::styled("  Method    : ", Style::default().fg(theme.text_dim)),
@@ -270,15 +368,15 @@ fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         );
     }
 
-    let compact_title = vchunks[1].width < 88;
+    let compact_title = vchunks[1].width < 94;
     let accts_title = if compact_title {
         format!(
-            " LINKED ({}) — [↑/↓] [Enter] Switch · [g] Guest · [+] Add · [x] Remove ",
+            " LINKED ({}) — [Enter] Switch · [m] Profile · [g] Guest · [+] Add · [x] Del ",
             state.auth_vault.accounts.len()
         )
     } else {
         format!(
-            " LINKED ACCOUNTS ({}) — [↑/↓] Select · [Enter] Switch · [g] Guest · [+] Sign In · [x] Remove ",
+            " LINKED ACCOUNTS ({}) — [↑/↓] Select · [Enter] Switch · [m] Profile · [g] Guest · [+] Sign In · [x] Remove ",
             state.auth_vault.accounts.len()
         )
     };
@@ -291,6 +389,7 @@ fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border_idle));
+    let accts_inner = accts_blk.inner(vchunks[1]);
 
     let mut acct_lines = Vec::new();
     if state.auth_vault.accounts.is_empty() {
@@ -313,14 +412,31 @@ fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &AppState) {
             } else {
                 Style::default().fg(theme.text)
             };
-            acct_lines.push(Line::from(vec![
+            let mut spans = vec![
                 Span::styled(format!(" {prefix}{marker} "), st),
                 Span::styled(format!("{} <{}> ", acct.display_name, acct.email), st),
                 Span::styled(
                     format!("[{}]", acct.auth_kind.short_badge()),
                     Style::default().fg(theme.accent),
                 ),
-            ]));
+            ];
+            if !acct.profiles.is_empty() {
+                let profile_label = acct
+                    .active_profile()
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Personal");
+                spans.push(Span::styled(
+                    format!(" · profile: {} ({})", profile_label, acct.profiles.len()),
+                    Style::default().fg(theme.secondary),
+                ));
+            }
+            if (idx as u16) < accts_inner.height {
+                state.login_hitboxes.push((
+                    Rect::new(accts_inner.x, accts_inner.y + idx as u16, accts_inner.width, 1),
+                    LoginHit::AccountRow(idx),
+                ));
+            }
+            acct_lines.push(Line::from(spans));
         }
     }
     frame.render_widget(Paragraph::new(acct_lines).block(accts_blk), vchunks[1]);
@@ -1269,7 +1385,7 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
     use std::collections::HashMap;
 
-    fn render_to_string(state: &AppState, width: u16, height: u16) -> String {
+    fn render_to_string(state: &mut AppState, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| render_login_modal(f, state)).unwrap();
@@ -1292,7 +1408,7 @@ mod tests {
 
         // 1. Tab [1] Accounts in Guest Mode
         state.login_ui.tab = LoginTab::Accounts;
-        let guest_txt = render_to_string(&state, 110, 34);
+        let guest_txt = render_to_string(&mut state, 110, 34);
         assert!(guest_txt.contains("GOOGLE ACCOUNT"));
         assert!(guest_txt.contains("[1] Accounts"));
         assert!(guest_txt.contains("[2] Browser Popup"));
@@ -1302,12 +1418,12 @@ mod tests {
 
         // 2. Tab [2] Browser Popup closed + open dropdown
         state.login_ui.tab = LoginTab::BrowserPopup;
-        let popup_closed = render_to_string(&state, 110, 34);
+        let popup_closed = render_to_string(&mut state, 110, 34);
         assert!(popup_closed.contains("Auto-Detect"));
         assert!(popup_closed.contains("Open Dropdown"));
 
         state.login_ui.browser_dropdown_open = true;
-        let popup_open = render_to_string(&state, 110, 34);
+        let popup_open = render_to_string(&mut state, 110, 34);
         assert!(popup_open.contains("SELECT BROWSER"));
         assert!(popup_open.contains("ALL BROWSERS"));
         state.login_ui.browser_dropdown_open = false;
@@ -1315,7 +1431,7 @@ mod tests {
         // 3. Awaiting Browser Popup watcher
         state.login_ui.step = LoginStep::AwaitingBrowserPopup;
         state.login_ui.popup_launcher = Some("Chromium popup".into());
-        let popup_txt = render_to_string(&state, 110, 34);
+        let popup_txt = render_to_string(&mut state, 110, 34);
         assert!(popup_txt.contains("BROWSER SIGN-IN POPUP ACTIVE"));
         assert!(popup_txt.contains("Chromium popup"));
 
@@ -1324,21 +1440,21 @@ mod tests {
         state.login_ui.tab = LoginTab::CookieImport;
         state.login_ui.cookie_path_input = "~/cookies.txt".into();
         state.login_ui.cookie_input_focused = true;
-        let cookie_txt = render_to_string(&state, 110, 34);
+        let cookie_txt = render_to_string(&mut state, 110, 34);
         assert!(cookie_txt.contains("SIMPLE 3-STEP GUIDE"));
         assert!(cookie_txt.contains("Step 1"));
         assert!(cookie_txt.contains("Step 2"));
         assert!(cookie_txt.contains("~/cookies.txt"));
         assert!(cookie_txt.contains("--import-cookies"));
 
-        let compact_cookie = render_to_string(&state, 84, 26);
+        let compact_cookie = render_to_string(&mut state, 84, 26);
         assert!(compact_cookie.contains("[3] Cookies"));
         assert!(compact_cookie.contains("~/cookies.txt"));
 
         // 5. Tab [4] OAuth PKCE human step-by-step guide + active watcher
         state.login_ui.tab = LoginTab::OAuthPkce;
         state.login_ui.cookie_input_focused = false;
-        let oauth_txt = render_to_string(&state, 110, 34);
+        let oauth_txt = render_to_string(&mut state, 110, 34);
         assert!(oauth_txt.contains("STEP-BY-STEP GUIDE"));
         assert!(oauth_txt.contains("Good to know:"));
         assert!(oauth_txt.contains("Step 1"));
@@ -1347,11 +1463,11 @@ mod tests {
         state.login_ui.step = LoginStep::AwaitingOAuthPkce;
         state.login_ui.oauth_auth_url =
             Some("https://accounts.google.com/o/oauth2/v2/auth?test=1".into());
-        let oauth_wait = render_to_string(&state, 110, 34);
+        let oauth_wait = render_to_string(&mut state, 110, 34);
         assert!(oauth_wait.contains("OAUTH 2.0 PKCE SIGN-IN ACTIVE"));
         assert!(oauth_wait.contains("accounts.google.com/o/oauth2/v2/auth"));
 
-        // 6. Signed-In Accounts tab with capability badges
+        // 6. Signed-In Accounts tab with capability badges & brand profile display
         state.login_ui.step = LoginStep::Hub;
         state.login_ui.tab = LoginTab::Accounts;
         state.auth_vault.upsert_session(GoogleAccountSession {
@@ -1369,12 +1485,22 @@ mod tests {
             netscape_cookies: None,
             added_at: 1,
             last_refreshed: 1,
+            profiles: vec![crate::services::auth::YoutubeProfile {
+                page_id: "PAGE_99".into(),
+                name: "Captain Studio".into(),
+                handle: Some("@captainstudio".into()),
+            }],
+            active_profile_page_id: Some("PAGE_99".into()),
+            profiles_checked: true,
         });
-        let signed_txt = render_to_string(&state, 110, 34);
+        let signed_txt = render_to_string(&mut state, 110, 34);
         assert!(signed_txt.contains("Phaenna Captain"));
         assert!(signed_txt.contains("captain@gmail.com"));
         assert!(signed_txt.contains("SIGNED IN"));
         assert!(signed_txt.contains("✓ InnerTube"));
         assert!(signed_txt.contains("[COOKIES]"));
+        assert!(signed_txt.contains("Captain Studio"));
+        assert!(signed_txt.contains("Switch Profile (m)"));
+        assert!(!state.login_hitboxes.is_empty());
     }
 }

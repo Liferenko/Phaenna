@@ -67,10 +67,10 @@ use crate::db::user::{
 };
 use crate::messages::AppMessage;
 use crate::services::auth::{
-    cached_browser_catalog, import_cookies_from_file, now_unix_secs, open_url_in_specific_browser,
-    refresh_session_token, resolve_oauth_client, run_browser_popup_google_signin_for,
-    run_oauth_pkce_signin, AuthVault, BrowserSignInEngine, LoginStep, LoginTab,
-    GOOGLE_YOUTUBE_SERVICE_LOGIN_URL,
+    cached_browser_catalog, discover_brand_profiles, import_cookies_from_file, now_unix_secs,
+    open_url_in_specific_browser, refresh_session_token, resolve_oauth_client,
+    run_browser_popup_google_signin_for, run_oauth_pkce_signin, AuthVault, BrowserSignInEngine,
+    LoginStep, LoginTab, GOOGLE_YOUTUBE_SERVICE_LOGIN_URL,
 };
 use crate::services::calendar::{bucket_videos_by_week, compute_week_bounds};
 use crate::services::cast::{discover_devices, resolve_tv_stream_url, start_casting};
@@ -91,7 +91,7 @@ use crate::services::updater::{
 use crate::state::{
     parse_search_query, ActiveOverlay, AnalysisHit, AppState, CaptionsTab, Category,
     CommentTranslation, ContentFilter, ContentProfile, DetailHit, DetailViewMode, DownloadJobState,
-    FailedThumbEntry, HelpHit, ManualToggle, MusicEqHit, MusicHit, MusicSettingsHit,
+    FailedThumbEntry, HelpHit, LoginHit, ManualToggle, MusicEqHit, MusicHit, MusicSettingsHit,
     NowPlayingHit, PlayOptionsHit, ReplyTarget, Screen, SearchFocus, SearchHit, SearchScope,
     SearchSortOrder, SearchTypeFilter, SearchViewMode, ShortsSource, SleepTimerMode, SortOrder,
     StudioPage, ThumbPriority, YtmAlbumPopupHit, YtmArtistSectionTab, YtmRightPaneTab, YtmSection,
@@ -117,7 +117,23 @@ use crossterm::{
     },
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
-use ratatui_image::picker::Picker;
+use ratatui_image::picker::{Picker, ProtocolType};
+
+/// Returns `true` when running directly inside Ghostty / libghostty (not multiplexed inside
+/// `tmux` or GNU `screen`), where the Kitty graphics protocol is natively supported even on
+/// Windows where `ratatui-image` cannot query stdio and falls back to half-blocks.
+fn should_force_ghostty_kitty(
+    term_program: Option<&str>,
+    term: Option<&str>,
+    in_tmux: bool,
+    in_screen: bool,
+) -> bool {
+    if in_tmux || in_screen {
+        return false;
+    }
+    term_program.is_some_and(|p| p.eq_ignore_ascii_case("ghostty"))
+        || term.is_some_and(|t| t.to_ascii_lowercase().contains("ghostty"))
+}
 use sqlx::SqlitePool;
 use std::collections::HashSet;
 use std::io;
@@ -336,6 +352,16 @@ async fn main() -> anyhow::Result<()> {
     #[cfg(not(unix))]
     let mut picker = Picker::new((8, 16));
     picker.guess_protocol();
+    // libghostty / Ghostty implements the Kitty graphics protocol, but on Windows
+    // ratatui-image only checks env vars (not stdio queries) and misses TERM_PROGRAM=ghostty.
+    if should_force_ghostty_kitty(
+        std::env::var("TERM_PROGRAM").ok().as_deref(),
+        std::env::var("TERM").ok().as_deref(),
+        std::env::var_os("TMUX").is_some(),
+        std::env::var_os("STY").is_some(),
+    ) {
+        picker.protocol_type = ProtocolType::Kitty;
+    }
     state.picker = Some(picker);
 
     let (tx, mut rx) = mpsc::channel::<AppMessage>(256);
@@ -357,7 +383,8 @@ async fn main() -> anyhow::Result<()> {
         state.remote_handle = start_remote_server(state.config.remote.port).await;
     }
 
-    // 5. Silent token refresh if active OAuth2 session is expiring, plus SWR feed hydration
+    // 5. Silent token refresh if active OAuth2 session is expiring, one-time brand profile
+    // discovery for existing cookie-authenticated logins, plus SWR feed hydration
     if let Some(mut acct) = state.auth_vault.active_account().cloned() {
         if acct.is_token_expiring(now_unix_secs()) && acct.refresh_token.is_some() {
             let oauth = resolve_oauth_client(&state.config.google_oauth);
@@ -374,6 +401,8 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             });
+        } else if acct.sapisid().is_some() && !acct.profiles_checked {
+            spawn_brand_profile_sync(acct, &tx, &client, false);
         }
     }
     trigger_swr_feed_refreshes(&mut state, &pool, &tx, &client, false);
@@ -566,10 +595,10 @@ async fn main() -> anyhow::Result<()> {
                 state.kitty_flush_needed = false;
                 state.image_cache.clear();
                 state.image_cache_order.clear();
-                let is_kitty = std::env::var("KITTY_WINDOW_ID").is_ok()
-                    || std::env::var("TERM")
-                        .map(|t| t.contains("kitty"))
-                        .unwrap_or(false);
+                let is_kitty = state
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.protocol_type == ProtocolType::Kitty);
                 if is_kitty {
                     let _ = std::io::Write::write_all(&mut out_handle, b"\x1b_Ga=d,d=A\x1b\\");
                 }
@@ -2435,12 +2464,53 @@ async fn handle_app_message(
             state.login_ui.error_banner = None;
             state.login_ui.status_banner = Some(label.clone());
             state.show_toast(format!("{label} · Refreshing YouTube shelves..."));
-            trigger_swr_feed_refreshes(state, pool, tx, client, true);
+            reload_feeds_and_music_for_identity_change(state, pool, tx, client);
         }
         AppMessage::AuthRefreshed(session) => {
             state.auth_vault.upsert_session(session);
             persist_auth_vault_and_cookies(state, pool).await;
             state.login_ui.status_banner = Some("Google OAuth2 token silently refreshed".into());
+        }
+        AppMessage::AuthProfilesSynced {
+            account_id,
+            profiles,
+            active_profile_page_id,
+            updated,
+            manual,
+        } => {
+            if !updated {
+                if manual {
+                    let msg = "Could not fetch YouTube brand profiles (check connection or re-import cookies)".to_string();
+                    state.login_ui.error_banner = Some(msg.clone());
+                    state.show_toast(msg);
+                }
+            } else {
+                let count = profiles.len();
+                if let Some(acct) = state
+                    .auth_vault
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.account_id == account_id)
+                {
+                    acct.profiles = profiles;
+                    acct.active_profile_page_id = active_profile_page_id;
+                    acct.profiles_checked = true;
+                }
+                persist_auth_vault_and_cookies(state, pool).await;
+                if manual {
+                    state.login_ui.error_banner = None;
+                    let msg = if count == 0 {
+                        "Synced channels — personal channel only (no brand profiles found)".to_string()
+                    } else {
+                        format!(
+                            "Synced {count} YouTube brand profile{} — press [m] or click Switch Profile",
+                            if count == 1 { "" } else { "s" }
+                        )
+                    };
+                    state.login_ui.status_banner = Some(msg.clone());
+                    state.show_toast(msg);
+                }
+            }
         }
         AppMessage::AuthFailed(err) => {
             state.login_ui.reset_transient();
@@ -4062,6 +4132,11 @@ async fn start_nonblocking_playback_with_live_opts(
         local_file,
         quality_format: ytdl_format,
         cookies_path: cookies_path.clone(),
+        mark_watched: state
+            .auth_vault
+            .active_account()
+            .and_then(|a| a.active_profile())
+            .is_none(),
         start_pos,
         ipc_socket: Some(sock_path.clone()),
         subtitles_enabled: state.config.subtitles_enabled,
@@ -11351,6 +11426,107 @@ async fn handle_mouse_event(
             }
             return false;
         }
+        if state.overlay == ActiveOverlay::Login {
+            let in_rect = |r: ratatui::layout::Rect| -> bool {
+                r.width > 0
+                    && r.height > 0
+                    && mouse.column >= r.x
+                    && mouse.column < r.x + r.width
+                    && mouse.row >= r.y
+                    && mouse.row < r.y + r.height
+            };
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Right) => {
+                    if state.login_ui.step == LoginStep::Hub {
+                        state.login_ui.reset_transient();
+                        state.overlay = ActiveOverlay::None;
+                        return true;
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((_, hit)) = state
+                        .login_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| in_rect(*r))
+                        .copied()
+                    {
+                        match hit {
+                            LoginHit::Tab(idx) if state.login_ui.step == LoginStep::Hub => {
+                                if let Some(&tab) = LoginTab::ALL.get(idx) {
+                                    state.login_ui.tab = tab;
+                                    state.login_ui.guide_scroll = 0;
+                                    state.login_ui.error_banner = None;
+                                    state.login_ui.browser_dropdown_open = false;
+                                    return true;
+                                }
+                            }
+                            LoginHit::AccountRow(idx) if state.login_ui.step == LoginStep::Hub => {
+                                if let Some(acct) = state.auth_vault.accounts.get(idx).cloned() {
+                                    state.login_ui.account_cursor = idx;
+                                    let changed = state.auth_vault.active_account_id.as_deref()
+                                        != Some(acct.account_id.as_str());
+                                    if state.auth_vault.set_active(&acct.account_id) {
+                                        let _ = set_active_account(pool, &acct.account_id).await;
+                                        persist_auth_vault_and_cookies(state, pool).await;
+                                        if changed {
+                                            state.login_ui.status_banner = Some(format!(
+                                                "Switched active account to {}",
+                                                acct.email
+                                            ));
+                                            reload_feeds_and_music_for_identity_change(
+                                                state, pool, tx, client,
+                                            );
+                                        }
+                                        if acct.sapisid().is_some() && !acct.profiles_checked {
+                                            spawn_brand_profile_sync(acct, tx, client, false);
+                                        }
+                                    }
+                                    return true;
+                                }
+                            }
+                            LoginHit::CycleProfile if state.login_ui.step == LoginStep::Hub => {
+                                cycle_active_brand_profile(state, pool, tx, client).await;
+                                return true;
+                            }
+                            LoginHit::SyncProfiles if state.login_ui.step == LoginStep::Hub => {
+                                if let Some(acct) = state.auth_vault.active_account().cloned() {
+                                    if acct.sapisid().is_some() {
+                                        spawn_brand_profile_sync(acct, tx, client, true);
+                                        state.login_ui.status_banner =
+                                            Some("Syncing YouTube channels & brand profiles...".into());
+                                    } else {
+                                        state.login_ui.status_banner = Some(
+                                            "Brand profile sync requires YouTube cookies (Browser Popup or Cookie Import).".into(),
+                                        );
+                                    }
+                                    trigger_swr_feed_refreshes(state, pool, tx, client, true);
+                                }
+                                return true;
+                            }
+                            LoginHit::GuestMode if state.login_ui.step == LoginStep::Hub => {
+                                if state.auth_vault.is_authenticated() {
+                                    state.auth_vault.switch_to_guest();
+                                    persist_auth_vault_and_cookies(state, pool).await;
+                                    reload_feeds_and_music_for_identity_change(
+                                        state, pool, tx, client,
+                                    );
+                                    state.login_ui.status_banner = Some(
+                                        "Switched to Guest Mode (saved accounts preserved in vault)"
+                                            .into(),
+                                    );
+                                    state.show_toast("Guest Mode active — saved accounts kept");
+                                }
+                                return true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
         if state.overlay == ActiveOverlay::ModePicker {
             let in_rect = |r: ratatui::layout::Rect| -> bool {
                 r.width > 0
@@ -15359,7 +15535,7 @@ async fn handle_login_overlay_key(
                         if state.auth_vault.is_authenticated() {
                             state.auth_vault.switch_to_guest();
                             persist_auth_vault_and_cookies(state, pool).await;
-                            trigger_swr_feed_refreshes(state, pool, tx, client, true);
+                            reload_feeds_and_music_for_identity_change(state, pool, tx, client);
                             state.login_ui.status_banner = Some(
                                 "Switched to Guest Mode (saved accounts preserved in vault)".into(),
                             );
@@ -15369,9 +15545,17 @@ async fn handle_login_overlay_key(
                                 Some("Already browsing in Guest Mode".into());
                         }
                     }
+                    KeyCode::Char('m') if state.auth_vault.is_authenticated() => {
+                        cycle_active_brand_profile(state, pool, tx, client).await;
+                    }
                     KeyCode::Char('r') if state.auth_vault.is_authenticated() => {
+                        if let Some(acct) = state.auth_vault.active_account().cloned() {
+                            if acct.sapisid().is_some() {
+                                spawn_brand_profile_sync(acct, tx, client, true);
+                            }
+                        }
                         trigger_swr_feed_refreshes(state, pool, tx, client, true);
-                        state.show_toast("Refreshing personalized YouTube shelves...");
+                        state.show_toast("Refreshing YouTube channels & shelves...");
                     }
                     KeyCode::Up | KeyCode::Char('k') if !state.auth_vault.accounts.is_empty() => {
                         state.login_ui.account_cursor =
@@ -15393,7 +15577,10 @@ async fn handle_login_overlay_key(
                                 persist_auth_vault_and_cookies(state, pool).await;
                                 state.login_ui.status_banner =
                                     Some(format!("Switched active account to {}", acct.email));
-                                trigger_swr_feed_refreshes(state, pool, tx, client, true);
+                                reload_feeds_and_music_for_identity_change(state, pool, tx, client);
+                                if acct.sapisid().is_some() && !acct.profiles_checked {
+                                    spawn_brand_profile_sync(acct, tx, client, false);
+                                }
                             }
                         }
                     }
@@ -15517,5 +15704,145 @@ async fn handle_login_overlay_key(
             }
             _ => {}
         },
+    }
+}
+
+fn spawn_brand_profile_sync(
+    mut acct: crate::services::auth::GoogleAccountSession,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+    manual: bool,
+) {
+    let c = client.clone();
+    let tx_p = tx.clone();
+    tokio::spawn(async move {
+        let updated = discover_brand_profiles(&c, &mut acct).await;
+        if updated || manual {
+            let _ = tx_p
+                .send(AppMessage::AuthProfilesSynced {
+                    account_id: acct.account_id,
+                    profiles: acct.profiles,
+                    active_profile_page_id: acct.active_profile_page_id,
+                    updated,
+                    manual,
+                })
+                .await;
+        }
+    });
+}
+
+fn reload_feeds_and_music_for_identity_change(
+    state: &mut AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    // Clear cached YouTube Music pages so the previous account/channel never bleeds through.
+    state.music.home_page = None;
+    state.music.library_page = None;
+    state.music.liked_page = None;
+    state.music.browse_page = None;
+    state.music.browse_stack.clear();
+    state.music.liked_ids.clear();
+
+    // Clear in-memory personalized YouTube feeds so stale items from the previous channel disappear immediately.
+    for (idx, (cat, vids)) in state.categories.iter_mut().enumerate() {
+        if matches!(
+            cat,
+            Category::Recommended
+                | Category::Subscriptions
+                | Category::History
+                | Category::WatchLater
+        ) {
+            vids.clear();
+            if let Some(c) = state.category_cursors.get_mut(idx) {
+                *c = 0;
+            }
+            if let Some(r) = state.grid_scroll_rows.get_mut(idx) {
+                *r = 0;
+            }
+        }
+    }
+    state.kitty_flush_needed = true;
+
+    trigger_swr_feed_refreshes(state, pool, tx, client, true);
+    if state
+        .categories
+        .get(state.active_category)
+        .is_some_and(|(c, _)| *c == Category::Music)
+    {
+        ensure_music_tab_loaded(state, tx, client);
+    }
+}
+
+async fn cycle_active_brand_profile(
+    state: &mut AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    // If cursor is pointing at a different linked account, activate it first so [m] works intuitively on any highlighted row.
+    if !state.auth_vault.accounts.is_empty() {
+        let idx = state
+            .login_ui
+            .account_cursor
+            .min(state.auth_vault.accounts.len().saturating_sub(1));
+        if let Some(target_id) = state.auth_vault.accounts.get(idx).map(|a| a.account_id.clone()) {
+            if state.auth_vault.active_account_id.as_deref() != Some(target_id.as_str()) {
+                let _ = state.auth_vault.set_active(&target_id);
+                let _ = set_active_account(pool, &target_id).await;
+            }
+        }
+    }
+
+    let Some(acct) = state.auth_vault.active_account_mut() else {
+        state.login_ui.status_banner = Some("Sign in first to switch YouTube brand profiles.".into());
+        return;
+    };
+
+    if acct.profiles.is_empty() {
+        if acct.sapisid().is_some() {
+            let acct_clone = acct.clone();
+            spawn_brand_profile_sync(acct_clone, tx, client, true);
+            state.login_ui.status_banner = Some(
+                "Checking YouTube for brand profiles...".into(),
+            );
+            state.show_toast("Syncing YouTube brand profiles...");
+        } else {
+            state.login_ui.status_banner = Some(
+                "Brand profiles require YouTube cookies (Browser Popup or Cookie Import).".into(),
+            );
+        }
+        return;
+    }
+
+    let next_label = match acct.cycle_profile() {
+        Some(p) => match p.handle.as_deref() {
+            Some(h) if !h.is_empty() && h != p.name => format!("{} ({h})", p.name),
+            _ => p.name.clone(),
+        },
+        None => format!("{} (Personal)", acct.display_name),
+    };
+    persist_auth_vault_and_cookies(state, pool).await;
+    let banner = format!("Switched YouTube channel to {next_label}");
+    state.login_ui.status_banner = Some(banner.clone());
+    state.show_toast(format!("{banner} · Refreshing feeds & Music..."));
+    reload_feeds_and_music_for_identity_change(state, pool, tx, client);
+}
+
+#[cfg(test)]
+mod ghostty_protocol_tests {
+    use super::should_force_ghostty_kitty;
+
+    #[test]
+    fn test_ghostty_kitty_override_detects_libghostty_and_guards_multiplexers() {
+        assert!(should_force_ghostty_kitty(Some("ghostty"), Some("xterm-256color"), false, false));
+        assert!(should_force_ghostty_kitty(Some("Ghostty"), None, false, false));
+        assert!(should_force_ghostty_kitty(None, Some("xterm-ghostty"), false, false));
+        assert!(!should_force_ghostty_kitty(Some("WezTerm"), Some("xterm-256color"), false, false));
+        assert!(!should_force_ghostty_kitty(None, Some("xterm-256color"), false, false));
+        // Must NOT force raw Kitty escapes when running inside tmux or GNU screen
+        assert!(!should_force_ghostty_kitty(Some("ghostty"), Some("xterm-ghostty"), true, false));
+        assert!(!should_force_ghostty_kitty(Some("ghostty"), Some("xterm-ghostty"), false, true));
     }
 }

@@ -364,7 +364,11 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
             label: "Google Account & Identity Hub",
             keywords: "google login account oauth qr 2fa auth passkey",
             badge: if let Some(acct) = state.auth_vault.active_account() {
-                format!("[ OK {} ]", acct.email)
+                if let Some(profile) = acct.active_profile() {
+                    format!("[ OK {} (Brand) ]", profile.name)
+                } else {
+                    format!("[ OK {} ]", acct.email)
+                }
             } else {
                 "[ Guest ]".to_string()
             },

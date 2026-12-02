@@ -4257,7 +4257,7 @@ pub fn confirm_quit_modal_rect(frame_area: Rect) -> Rect {
 
 /// Content-fitted centered bounding box for the first-launch Lite vs Pro mode picker.
 pub fn mode_picker_modal_rect(frame_area: Rect) -> Rect {
-    clamped_centered_rect(frame_area, 4, 2, 76, 94, 18, 24)
+    clamped_centered_rect(frame_area, 4, 2, 84, 98, 21, 21)
 }
 
 /// Content-fitted centered bounding box for the 2-step Video & Music Downloader modal.

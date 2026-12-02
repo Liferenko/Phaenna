@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
     Frame,
 };
 
@@ -926,12 +926,12 @@ pub fn render_confirm_quit_modal(frame: &mut Frame, state: &AppState) {
 pub fn render_mode_picker_modal(frame: &mut Frame, state: &mut AppState) {
     let theme = state.base_theme();
     let area = active_modal_rect(frame.area(), ActiveOverlay::ModePicker)
-        .unwrap_or_else(|| centered_rect(72, 58, frame.area()));
+        .unwrap_or_else(|| centered_rect(76, 56, frame.area()));
     frame.render_widget(Clear, area);
 
     let outer = Block::default()
         .title(Span::styled(
-            " ◈ WELCOME TO PHAENNA — CHOOSE YOUR EXPERIENCE ◈ ",
+            " ◈ WELCOME TO PHAENNA — PICK YOUR VIBE ◈ ",
             Style::default()
                 .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
@@ -945,19 +945,34 @@ pub fn render_mode_picker_modal(frame: &mut Frame, state: &mut AppState) {
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .margin(1)
+        .horizontal_margin(2)
+        .vertical_margin(1)
         .constraints([
             Constraint::Length(2),
-            Constraint::Min(10),
-            Constraint::Length(2),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(inner);
 
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            "Pick how simple or detailed you want Phaenna to be. You can switch anytime in Settings [s].",
-            Style::default().fg(theme.text_dim),
-        )))
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                "Pick your vibe — you can switch anytime in ",
+                Style::default().fg(theme.text_dim),
+            ),
+            Span::styled(
+                "Settings ",
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "[s]",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(".", Style::default().fg(theme.text_dim)),
+        ]))
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: true }),
         rows[0],
@@ -966,9 +981,9 @@ pub fn render_mode_picker_modal(frame: &mut Frame, state: &mut AppState) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(48),
+            Constraint::Fill(1),
             Constraint::Length(2),
-            Constraint::Percentage(48),
+            Constraint::Fill(1),
         ])
         .split(rows[1]);
     let lite_rect = cols[0];
@@ -976,8 +991,19 @@ pub fn render_mode_picker_modal(frame: &mut Frame, state: &mut AppState) {
     state.mode_picker_hitboxes = [Some(lite_rect), Some(pro_rect)];
 
     let emerald = Color::Rgb(52, 211, 153);
+    let sky = Color::Rgb(125, 211, 252);
+    let gold = Color::Rgb(251, 191, 36);
+    let dim = Style::default().fg(theme.text_dim);
+    let rule_w = lite_rect.width.saturating_sub(6) as usize;
+    let divider_str = "─".repeat(rule_w.max(12));
+
+    // --- LEFT CARD: SPROUT MODE ---
     let lite_selected = state.mode_picker_lite;
-    let lite_border = if lite_selected { emerald } else { theme.border_idle };
+    let lite_border = if lite_selected {
+        emerald
+    } else {
+        theme.border_idle
+    };
     let lite_blk = Block::default()
         .title(Span::styled(
             if lite_selected {
@@ -991,66 +1017,166 @@ pub fn render_mode_picker_modal(frame: &mut Frame, state: &mut AppState) {
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(lite_border));
+        .border_style(Style::default().fg(lite_border))
+        .padding(Padding::new(2, 2, 1, 1));
+
+    let lite_kw = Style::default().fg(emerald).add_modifier(Modifier::BOLD);
     let lite_text = vec![
-        Line::from(""),
         Line::from(Span::styled(
-            "Clean, minimal & jargon-free.",
+            "Relaxed, clean & ready to watch.",
             Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
         )),
+        Line::from(Span::styled(
+            divider_str.clone(),
+            Style::default().fg(if lite_selected {
+                emerald
+            } else {
+                theme.divider
+            }),
+        )),
         Line::from(""),
-        Line::from(Span::styled("  • Extra room for your video grid", Style::default().fg(theme.text_dim))),
-        Line::from(Span::styled("  • Simple Eco / Balanced / Quality presets", Style::default().fg(theme.text_dim))),
-        Line::from(Span::styled("  • Easy resolution, subtitles & EQ presets", Style::default().fg(theme.text_dim))),
-        Line::from(Span::styled("  • Full YouTube Music & Downloads included", Style::default().fg(theme.text_dim))),
+        Line::from(vec![
+            Span::styled("◆ ", lite_kw),
+            Span::styled("Bigger video grid", lite_kw),
+            Span::styled(", less clutter", dim),
+        ]),
+        Line::from(vec![
+            Span::styled("◆ ", lite_kw),
+            Span::styled("One-click ", Style::default().fg(gold).add_modifier(Modifier::BOLD)),
+            Span::styled("Eco, Balanced & Quality", Style::default().fg(theme.text)),
+        ]),
+        Line::from(vec![
+            Span::styled("◆ ", lite_kw),
+            Span::styled("Easy ", dim),
+            Span::styled("resolution, subs & EQ", Style::default().fg(sky).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(vec![
+            Span::styled("◆ ", lite_kw),
+            Span::styled("YT Music & Downloads", lite_kw),
+            Span::styled(" included", dim),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Best for: ", lite_kw),
+            Span::styled("chill everyday watching", dim),
+        ]),
     ];
     frame.render_widget(
-        Paragraph::new(lite_text).block(lite_blk).wrap(Wrap { trim: false }),
+        Paragraph::new(lite_text).block(lite_blk).wrap(Wrap { trim: true }),
         lite_rect,
     );
 
+    // --- RIGHT CARD: SAVAGE MODE ---
     let pro_selected = !state.mode_picker_lite;
-    let pro_border = if pro_selected { theme.primary } else { theme.border_idle };
+    let pro_border = if pro_selected {
+        theme.primary
+    } else {
+        theme.border_idle
+    };
     let pro_blk = Block::default()
         .title(Span::styled(
-            if pro_selected { " ★ SAVAGE MODE " } else { " SAVAGE MODE " },
+            if pro_selected {
+                " ★ SAVAGE MODE "
+            } else {
+                " SAVAGE MODE "
+            },
             Style::default()
-                .fg(if pro_selected { theme.primary } else { theme.text })
+                .fg(if pro_selected {
+                    theme.primary
+                } else {
+                    theme.text
+                })
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pro_border));
+        .border_style(Style::default().fg(pro_border))
+        .padding(Padding::new(2, 2, 1, 1));
+
+    let pro_kw = Style::default()
+        .fg(theme.primary)
+        .add_modifier(Modifier::BOLD);
     let pro_text = vec![
-        Line::from(""),
         Line::from(Span::styled(
-            "Every studio dial & power control.",
+            "Full control for tinkerers & pros.",
             Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
         )),
+        Line::from(Span::styled(
+            divider_str,
+            Style::default().fg(if pro_selected {
+                theme.primary
+            } else {
+                theme.divider
+            }),
+        )),
         Line::from(""),
-        Line::from(Span::styled("  • Featured Spotlight with Ambilight", Style::default().fg(theme.text_dim))),
-        Line::from(Span::styled("  • Full 6-page Playback Studio", Style::default().fg(theme.text_dim))),
-        Line::from(Span::styled("  • Shaders, codec, network & live telemetry", Style::default().fg(theme.text_dim))),
-        Line::from(Span::styled("  • Full YouTube Music & Downloads included", Style::default().fg(theme.text_dim))),
+        Line::from(vec![
+            Span::styled("◆ ", pro_kw),
+            Span::styled("Spotlight Hero", pro_kw),
+            Span::styled(" with ", dim),
+            Span::styled("Ambilight", Style::default().fg(gold).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(vec![
+            Span::styled("◆ ", pro_kw),
+            Span::styled("Full ", dim),
+            Span::styled("5-page Playback Studio", pro_kw),
+        ]),
+        Line::from(vec![
+            Span::styled("◆ ", pro_kw),
+            Span::styled(
+                "Shaders, codecs",
+                Style::default()
+                    .fg(theme.secondary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" & ", dim),
+            Span::styled("live stats", Style::default().fg(gold).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(vec![
+            Span::styled("◆ ", pro_kw),
+            Span::styled("YT Music & Downloads", pro_kw),
+            Span::styled(" included", dim),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Best for: ", pro_kw),
+            Span::styled("tweaking every detail", dim),
+        ]),
     ];
     frame.render_widget(
-        Paragraph::new(pro_text).block(pro_blk).wrap(Wrap { trim: false }),
+        Paragraph::new(pro_text).block(pro_blk).wrap(Wrap { trim: true }),
         pro_rect,
     );
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("[Left / Right] ", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
-            Span::styled("Choose   ·   ", Style::default().fg(theme.text_dim)),
-            Span::styled("[Enter] ", Style::default().fg(emerald).add_modifier(Modifier::BOLD)),
-            Span::styled("Continue   ·   ", Style::default().fg(theme.text_dim)),
-            Span::styled("[1] ", Style::default().fg(emerald).add_modifier(Modifier::BOLD)),
-            Span::styled("Sprout   ", Style::default().fg(theme.text_dim)),
-            Span::styled("[2] ", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
-            Span::styled("Savage", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                "[Left / Right] ",
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Choose   ·   ", dim),
+            Span::styled(
+                "[Enter] ",
+                Style::default().fg(emerald).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Continue   ·   ", dim),
+            Span::styled(
+                "[1] ",
+                Style::default().fg(emerald).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Sprout   ", dim),
+            Span::styled(
+                "[2] ",
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Savage", dim),
         ]))
         .alignment(Alignment::Center),
-        rows[2],
+        rows[3],
     );
 }
 
@@ -1230,5 +1356,39 @@ mod tests {
             assert_eq!(cell.bg, Color::Reset);
         }
         assert!(st.music_context_menu.as_ref().unwrap().hitboxes.len() >= 5);
+    }
+
+    #[test]
+    fn test_mode_picker_modal_alignment_and_copy() {
+        let mut st = AppState::new(Config::default());
+        st.overlay = ActiveOverlay::ModePicker;
+        st.mode_picker_lite = true;
+
+        for (w, h) in [(96, 26), (132, 36)] {
+            let backend = TestBackend::new(w, h);
+            let mut term = Terminal::new(backend).unwrap();
+            term.draw(|f| render_mode_picker_modal(f, &mut st)).unwrap();
+            let buf = term.backend().buffer();
+            let mut rendered = String::new();
+            for y in 0..h {
+                for x in 0..w {
+                    rendered.push_str(buf[(x, y)].symbol());
+                }
+                rendered.push('\n');
+            }
+            assert!(!rendered.to_lowercase().contains("jargon"));
+            assert!(rendered.contains("Relaxed, clean & ready to watch."));
+            assert!(rendered.contains("Full control for tinkerers & pros."));
+            assert!(rendered.contains("Bigger video grid"));
+            assert!(rendered.contains("5-page Playback Studio"));
+            assert!(rendered.contains("Best for: chill everyday watching"));
+            assert!(rendered.contains("Best for: tweaking every detail"));
+
+            let [Some(lite), Some(pro)] = st.mode_picker_hitboxes else {
+                panic!("Expected both Sprout and Savage hitboxes");
+            };
+            assert!((lite.width as i32 - pro.width as i32).abs() <= 1);
+            assert_eq!(lite.height, pro.height);
+        }
     }
 }

@@ -66,7 +66,7 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
                 label: "Interface Mode (Sprout / Savage)",
                 keywords: "sprout savage lite pro simple mode interface beginner advanced",
                 badge: format!("[ {} ▾ ]", cfg.ui_mode.label()),
-                description: "Switch between Sprout (simple presets, zero jargon) and Savage (full 6-page studio and all power controls).",
+                description: "Switch between Sprout (relaxed, clean presets) and Savage (full 5-page studio and all power controls).",
             },
             HubItem {
                 id: HubActionId::PerformanceMode,
@@ -172,7 +172,7 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
             label: "Interface Mode (Savage / Sprout)",
             keywords: "sprout savage lite pro simple mode interface beginner advanced",
             badge: format!("[ {} ▾ ]", cfg.ui_mode.label()),
-            description: "Switch between Savage (full 6-page studio & all controls) and Sprout (clean, minimal presets with no jargon).",
+            description: "Switch between Savage (full 5-page studio & all controls) and Sprout (relaxed, clean presets).",
         },
         HubItem {
             id: HubActionId::QualityPreset,
@@ -460,7 +460,7 @@ pub fn dropdown_options_for_action(
             action: id,
             title: "Interface Mode".to_string(),
             options: vec![
-                ("Sprout".to_string(), "Clean, minimal presets & zero jargon".to_string()),
+                ("Sprout".to_string(), "Relaxed, clean & easy presets".to_string()),
                 ("Savage".to_string(), "Full 5-page studio & all power controls".to_string()),
             ],
             active_idx: if cfg.ui_mode.is_lite() { 0 } else { 1 },

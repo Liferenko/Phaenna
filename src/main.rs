@@ -3547,7 +3547,7 @@ fn open_detail_for_video(
     state.queue_thumb_if_needed(&vid_id, &video.best_thumbnail_url());
     state.detail_video = Some(video);
     state.detail_view_mode = DetailViewMode::Overview;
-    state.detail_focus_pane = if state.is_lite_mode() { 2 } else { 0 };
+    state.detail_focus_pane = 0;
     state.detail_chapter_cursor = 0;
     state.detail_related_cursor = 0;
     state.detail_scroll = 0;
@@ -12601,11 +12601,7 @@ async fn handle_key_event(
                     }
                 }
                 KeyCode::Tab => {
-                    state.detail_focus_pane = if state.is_lite_mode() {
-                        if state.detail_focus_pane == 1 { 2 } else { 1 }
-                    } else {
-                        (state.detail_focus_pane + 1) % 3
-                    };
+                    state.detail_focus_pane = (state.detail_focus_pane + 1) % 3;
                     state.detail_view_mode = if state.detail_focus_pane == 1 {
                         DetailViewMode::Chapters
                     } else {
@@ -12613,11 +12609,7 @@ async fn handle_key_event(
                     };
                 }
                 KeyCode::BackTab => {
-                    state.detail_focus_pane = if state.is_lite_mode() {
-                        if state.detail_focus_pane == 1 { 2 } else { 1 }
-                    } else {
-                        (state.detail_focus_pane + 2) % 3
-                    };
+                    state.detail_focus_pane = (state.detail_focus_pane + 2) % 3;
                     state.detail_view_mode = if state.detail_focus_pane == 1 {
                         DetailViewMode::Chapters
                     } else {

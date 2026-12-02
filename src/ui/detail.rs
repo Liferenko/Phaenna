@@ -365,7 +365,7 @@ fn render_header_bar(
     let pane_label = match state.detail_focus_pane {
         1 => "FOCUS: CHAPTERS",
         2 => "FOCUS: COMMENTS",
-        _ if state.is_lite_mode() => "FOCUS: COMMENTS",
+        _ if state.is_lite_mode() => "FOCUS: VIDEO · [Enter] Play",
         _ => "FOCUS: SYNOPSIS",
     };
 
@@ -515,9 +515,9 @@ fn render_header_bar(
 
         let mut buttons: Vec<(String, Style, DetailHit)> = vec![(
             if video.is_live_stream() {
-                "[ Play Live Space ]".to_string()
+                "[ ▶ Play Live Enter ]".to_string()
             } else {
-                "[ Play Space ]".to_string()
+                "[ ▶ Play Enter ]".to_string()
             },
             Style::default()
                 .fg(pal.accent)
@@ -637,23 +637,31 @@ fn render_left_column(
         })
         .split(area);
 
-    // 1. Aspect-locked 16:9 Artwork Stage
+    // 1. Aspect-locked 16:9 Artwork Stage (left-click anywhere on thumbnail to play!)
+    let art_focused = state.is_lite_mode() && state.detail_focus_pane == 0;
+    let art_title = match (state.config.ambilight_enabled, left_rows[0].width >= 38) {
+        (true, true) => " ▶ Ambilight 16:9 · Click to Play ",
+        (true, false) => " ▶ Ambilight 16:9 ",
+        (false, true) => " ▶ Preview 16:9 · Click to Play ",
+        (false, false) => " ▶ Preview 16:9 ",
+    };
     let art_blk = Block::default()
         .title(Span::styled(
-            if state.config.ambilight_enabled {
-                " Ambilight 16:9 "
-            } else {
-                " Preview 16:9 "
-            },
+            art_title,
             Style::default()
-                .fg(pal.secondary)
+                .fg(if art_focused { pal.accent } else { pal.secondary })
                 .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.border_focus));
+        .border_style(Style::default().fg(if art_focused {
+            pal.primary
+        } else {
+            pal.border_focus
+        }));
     let art_inner = art_blk.inner(left_rows[0]);
     frame.render_widget(art_blk, left_rows[0]);
+    state.detail_hitboxes.push((left_rows[0], DetailHit::Play));
 
     if !occluded_by_modal(art_inner, modal_rect) && state.overlay == ActiveOverlay::None {
         render_thumbnail_cover(frame, art_inner, &video.id, state, "Loading thumbnail...");
@@ -2205,5 +2213,50 @@ mod tests {
             .pending_comment_media
             .iter()
             .any(|(k, _)| k == "cm:subgif1"));
+    }
+
+    #[test]
+    fn test_sprout_detail_focuses_video_and_thumbnail_click_plays() {
+        let mut cfg = Config::default();
+        cfg.ui_mode = crate::config::UiMode::Lite;
+        let mut st = AppState::new(cfg);
+        st.detail_focus_pane = 0;
+        st.detail_video = Some(VideoItem {
+            id: "sproutvid01".into(),
+            title: "Sprout Instant Play Video".into(),
+            uploader: Some("Creator".into()),
+            channel_id: Some("UC123".into()),
+            duration: Some(180),
+            view_count: Some(5000),
+            ..Default::default()
+        });
+
+        let backend = TestBackend::new(140, 40);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| render_detail_screen(f, &mut st, None)).unwrap();
+        let buf = term.backend().buffer();
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+
+        assert!(
+            text.contains("FOCUS: VIDEO"),
+            "Sprout mode must focus video on open, not comments"
+        );
+        assert!(
+            !text.contains("FOCUS: COMMENTS"),
+            "Sprout mode must not open focused on comments"
+        );
+        assert!(text.contains("Click to Play"));
+
+        // Must have a large DetailHit::Play hitbox covering the 16:9 Ambilight thumbnail stage
+        let play_rects: Vec<Rect> = st
+            .detail_hitboxes
+            .iter()
+            .filter_map(|(r, h)| matches!(h, DetailHit::Play).then_some(*r))
+            .collect();
+        assert!(
+            play_rects.iter().any(|r| r.height >= 8 && r.width >= 24),
+            "Expected Ambilight 16:9 thumbnail box to register DetailHit::Play, got {:?}",
+            play_rects
+        );
     }
 }

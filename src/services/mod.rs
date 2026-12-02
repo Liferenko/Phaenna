@@ -11,4 +11,5 @@ pub mod remote;
 pub mod shaders;
 pub mod substyler;
 pub mod subsync;
+pub mod terminal_video;
 pub mod updater;

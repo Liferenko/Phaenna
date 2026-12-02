@@ -87,15 +87,21 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[NEW] YouTube & YouTube Music Brand Profile Switching: Switch between your personal YouTube channel and any brand channels under the same Google login right inside Phaenna. Feeds, subscriptions, playlists, likes, comments, YouTube Music, and watch history all follow your active brand channel cleanly without leaking views onto your personal channel. How to use: Press [L] (or click your account pill in the top-left bar) to open the Account Hub, then press [m] or click [Switch Profile (m)] to cycle between Personal and Brand channels. Already signed in? Phaenna automatically checks for your brand channels once in the background, or click [Sync (r)] / press [r] anytime to refresh them.",
-    "[FIXED] Sharp Full-Resolution Thumbnails in libghostty / Ghostty on Windows: Automatically enables the Kitty graphics protocol in Ghostty/libghostty terminals on Windows instead of falling back to pixelated half-blocks (while safely skipping raw Kitty escapes inside tmux or screen), and updates image cache flushing to check the active graphics protocol so stale thumbnails never linger.",
-    "[IMPROVED] Full Mouse Support in Account Hub & Live Channel Indicator: Click tabs, linked account rows, [Switch Profile (m)], [Sync (r)], and [Guest (g)] directly with your mouse inside the [L] Account Hub, and see your active brand channel name right in the top bar and Settings.",
-    "[IMPROVED] Sprout Mode Detail Deck & Startup Mode Picker Polish: Opening a video in Sprout Mode now focuses the video thumbnail immediately (press Enter or left-click the Ambilight thumbnail to play right away), and the startup Sprout/Savage Mode Picker has cleaner alignment, colors, and copy.",
+    "[NEW] Watch Videos Inside Your Terminal (Split Screen & Floating Box): Stream YouTube right inside Phaenna with a completely transparent frame that blends into your terminal wallpaper. Watch in Split Screen (Right or Bottom) with a draggable divider while browsing feeds or reading comments, or float the video anywhere on screen. Delivers crisp 1080p/720p @ 30fps via zero-flicker Kitty shared-memory graphics on Kitty, Ghostty, and WezTerm, with universal truecolor Half-Block fallback on every other terminal. How to use: Open Settings [s] -> 'Video Display Mode' (or press [b] on any video's Detail screen). Right-click anywhere on the video for Split Screen, Floating, Size presets, or Close.",
+    "[NEW] Smart Pane Focus & Accidental-Play Guard: Starting a video focuses the video pane ([FOCUSED] badge) with full mpv-style keys: Space/k pause, Left/Right/j/l seek, Up/Down volume, m mute, c captions, -/= resize, and q close. Press Esc or click outside to browse Phaenna — and even while browsing, pressing Space always pauses/resumes your playing video instead of accidentally launching another card. How to use: Click the video pane to control playback, or press Esc / click your feed to keep browsing while watching.",
+    "[NEW] YouTube-Style Live Buffer Health: Know exactly when you can skip forward without waiting! The video scrubber bar now shows played progress in your theme accent, buffered-ahead video in light silver-grey, and a live +Xs cache readout next to the timestamp.",
+    "[NEW] Stylized Thumbnail Quality & Retro Pixel-Art Modes: Pick the exact aesthetic you want for video thumbnails — Full HD, Retro Crisp (~160px sharp pixel art), Retro Lo-Fi (~96px chunky pixel art), or classic Half-Block. Switches every visible thumbnail instantly with zero re-downloading. How to use: Open Settings [s] in Sprout or Savage mode and pick 'Thumbnail Quality & Style'.",
+    "[FIXED] Zero-Flicker Video Engine & Session Isolation: Eliminated frame flickering with private per-frame shared-memory snapshots and in-place Kitty rendering, fixed close-and-replay audio-only races, widened Settings dropdowns so labels never clip, and removed inaccurate launch status toasts.",
 ];
 
 /// Permanent Community Shoutouts & Contributors credited in the Update Modal's Shoutouts tab.
 /// Names here are permanent and never removed across future releases.
 pub const COMMUNITY_SHOUTOUTS: &[(&str, &str, &str)] = &[
+    (
+        "Charming_Cap_5812",
+        "v2.1",
+        "Inspired Phaenna's Retro Crisp (Mid) & Lo-Fi thumbnail aesthetic styles and the new movable, live-resizable In-Terminal Video Box!",
+    ),
     (
         "@ppaauuoo",
         "v2.0.1",

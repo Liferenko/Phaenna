@@ -14,7 +14,7 @@ use ratatui::{
 
 pub fn render_channel_screen(frame: &mut Frame, state: &mut AppState, modal_rect: Option<Rect>) {
     let theme = state.base_theme();
-    let area = frame.area();
+    let area = state.screen_area.unwrap_or_else(|| frame.area());
     let now_unix = unix_now_secs();
     state.channel_subscribe_hitbox = None;
 

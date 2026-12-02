@@ -17,6 +17,7 @@ pub mod remote;
 pub mod search;
 pub mod settings;
 pub mod studio;
+pub mod terminal_video;
 pub mod theme;
 pub mod update_modal;
 
@@ -33,11 +34,51 @@ pub fn render_app(frame: &mut Frame, state: &mut AppState) {
     }
 
     let modal_rect = active_modal_rect(frame.area(), state.overlay);
+    let split_areas = if modal_rect.is_none()
+        && state.terminal_video.active
+        && state.context_menu.is_none()
+        && state.music_context_menu.is_none()
+        && state.playlist_prompt.is_none()
+    {
+        state.terminal_video.compute_split_areas(frame.area())
+    } else {
+        None
+    };
+
+    let (phaenna_area, split_pane) = if let Some((pa, div, vid)) = split_areas {
+        (pa, Some((div, vid)))
+    } else {
+        (frame.area(), None)
+    };
+    state.screen_area = Some(phaenna_area);
+
+    let term_box_occlusion = if split_pane.is_none()
+        && modal_rect.is_none()
+        && state.terminal_video.active
+        && state.context_menu.is_none()
+        && state.music_context_menu.is_none()
+        && state.playlist_prompt.is_none()
+    {
+        let font_size = state
+            .picker
+            .as_ref()
+            .map(|p| p.font_size)
+            .unwrap_or((8, 16));
+        state.terminal_video.compute_rect(frame.area(), font_size)
+    } else {
+        None
+    };
+    let screen_occlusion = modal_rect.or(term_box_occlusion);
 
     match state.screen {
-        Screen::Home => home::render_home_screen(frame, state, modal_rect),
-        Screen::Detail => detail::render_detail_screen(frame, state, modal_rect),
-        Screen::Channel => channel::render_channel_screen(frame, state, modal_rect),
+        Screen::Home => home::render_home_screen(frame, state, screen_occlusion),
+        Screen::Detail => detail::render_detail_screen(frame, state, screen_occlusion),
+        Screen::Channel => channel::render_channel_screen(frame, state, screen_occlusion),
+    }
+
+    terminal_video::render_terminal_video_box(frame, state, split_pane);
+    if state.terminal_video.context_menu.is_some() && state.overlay == ActiveOverlay::None {
+        terminal_video::render_terminal_video_context_menu(frame, state);
     }
 
     match state.overlay {

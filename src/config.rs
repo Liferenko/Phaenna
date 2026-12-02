@@ -2101,6 +2101,105 @@ pub enum GridCardSize {
     AdaptiveLarge,
 }
 
+/// Visual rendering style for thumbnails across Home, Detail, Channel, and Music views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbnailStyle {
+    #[default]
+    FullHd,
+    RetroCrisp,
+    RetroLoFi,
+    ClassicHalfblock,
+}
+
+#[allow(dead_code)]
+impl ThumbnailStyle {
+    pub const fn all() -> [Self; 4] {
+        [
+            Self::FullHd,
+            Self::RetroCrisp,
+            Self::RetroLoFi,
+            Self::ClassicHalfblock,
+        ]
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FullHd => "Full HD",
+            Self::RetroCrisp => "Retro Crisp",
+            Self::RetroLoFi => "Retro Lo-Fi",
+            Self::ClassicHalfblock => "Half-Block",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::FullHd => Self::RetroCrisp,
+            Self::RetroCrisp => Self::RetroLoFi,
+            Self::RetroLoFi => Self::ClassicHalfblock,
+            Self::ClassicHalfblock => Self::FullHd,
+        }
+    }
+
+    /// Target downscale width before nearest-neighbor pixel-art upscale (None for FullHd/Halfblock).
+    pub const fn pixel_art_width(self) -> Option<u32> {
+        match self {
+            Self::RetroCrisp => Some(160),
+            Self::RetroLoFi => Some(96),
+            Self::FullHd | Self::ClassicHalfblock => None,
+        }
+    }
+}
+
+/// Where and how videos are displayed when launched from Phaenna.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoDisplayMode {
+    #[default]
+    NativeWindow,
+    TerminalBoxAuto,
+    TerminalBoxRetro,
+    TerminalBoxHalfblock,
+}
+
+#[allow(dead_code)]
+impl VideoDisplayMode {
+    pub const fn all() -> [Self; 4] {
+        [
+            Self::NativeWindow,
+            Self::TerminalBoxAuto,
+            Self::TerminalBoxRetro,
+            Self::TerminalBoxHalfblock,
+        ]
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NativeWindow => "Native Window",
+            Self::TerminalBoxAuto => "Terminal Box",
+            Self::TerminalBoxRetro => "Retro Term Box",
+            Self::TerminalBoxHalfblock => "Half-Block Box",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        self.label()
+    }
+
+    pub const fn is_terminal_box(self) -> bool {
+        !matches!(self, Self::NativeWindow)
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::NativeWindow => Self::TerminalBoxAuto,
+            Self::TerminalBoxAuto => Self::TerminalBoxRetro,
+            Self::TerminalBoxRetro => Self::TerminalBoxHalfblock,
+            Self::TerminalBoxHalfblock => Self::NativeWindow,
+        }
+    }
+}
+
 #[allow(dead_code)]
 impl GridCardSize {
     pub const fn all() -> [Self; 2] {
@@ -2362,6 +2461,10 @@ pub struct Config {
     #[serde(default)]
     pub grid_card_size: GridCardSize,
     #[serde(default)]
+    pub thumbnail_style: ThumbnailStyle,
+    #[serde(default)]
+    pub video_display_mode: VideoDisplayMode,
+    #[serde(default)]
     pub google_oauth: GoogleOAuthConfig,
     #[serde(default)]
     pub custom_cookies_path: Option<PathBuf>,
@@ -2424,6 +2527,8 @@ impl Default for Config {
             ambilight_enabled: true,
             theme_index: default_theme_index(),
             grid_card_size: GridCardSize::default(),
+            thumbnail_style: ThumbnailStyle::default(),
+            video_display_mode: VideoDisplayMode::default(),
             google_oauth: GoogleOAuthConfig::default(),
             custom_cookies_path: None,
             cache: CacheConfig::default(),

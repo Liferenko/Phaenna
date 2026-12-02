@@ -23,7 +23,7 @@ use crate::api::player::{
     build_karaoke_audio_filter_chain, build_mpv_audio_filter_chain, build_music_audio_filter_chain,
     cached_dependencies, classify_player_crash_stderr, detect_dependencies, ipc_socket_path,
     register_owned_player_process, spawn_player, terminate_owned_player_processes,
-    unregister_owned_player_process, youtube_watch_url, KaraokeAudioDsp, PlayOptions,
+    unregister_owned_player_process, youtube_watch_url, KaraokeAudioDsp, PlayOptions, TerminalBoxVo,
 };
 use crate::api::translate::{
     next_preset_lang, normalize_target_lang, prev_preset_lang, translate_text,
@@ -85,6 +85,10 @@ use crate::services::shaders::{
     download_artcnn_shader_pack, download_neural_shader_pack, VideoMasteringProfile,
 };
 use crate::services::substyler::SubtitleStyleConfig;
+use crate::services::terminal_video::{
+    clear_kitty_video, hide_kitty_video_placement, place_existing_kitty_video,
+    spawn_terminal_video_reader, TerminalVideoFrame,
+};
 use crate::services::updater::{
     check_for_updates, cleanup_legacy_update_files, short_sha, spawn_self_update,
 };
@@ -94,7 +98,8 @@ use crate::state::{
     FailedThumbEntry, HelpHit, LoginHit, ManualToggle, MusicEqHit, MusicHit, MusicSettingsHit,
     NowPlayingHit, PlayOptionsHit, ReplyTarget, Screen, SearchFocus, SearchHit, SearchScope,
     SearchSortOrder, SearchTypeFilter, SearchViewMode, ShortsSource, SleepTimerMode, SortOrder,
-    StudioPage, ThumbPriority, YtmAlbumPopupHit, YtmArtistSectionTab, YtmRightPaneTab, YtmSection,
+    StudioPage, TerminalVideoHit, ThumbPriority, YtmAlbumPopupHit, YtmArtistSectionTab,
+    YtmRightPaneTab, YtmSection,
 };
 use crate::ui::components::cover::{is_yt_grey_placeholder, prepare_16_9_thumbnail};
 use crate::ui::help::confirm_quit_button_rects;
@@ -588,22 +593,102 @@ async fn main() -> anyhow::Result<()> {
             needs_redraw = true;
         }
 
-        if needs_redraw {
-            let mut out_handle = io::stdout();
-            let _ = execute!(out_handle, BeginSynchronizedUpdate);
-            if state.kitty_flush_needed {
-                state.kitty_flush_needed = false;
-                state.image_cache.clear();
-                state.image_cache_order.clear();
-                let is_kitty = state
-                    .picker
-                    .as_ref()
-                    .is_some_and(|p| p.protocol_type == ProtocolType::Kitty);
-                if is_kitty {
-                    let _ = std::io::Write::write_all(&mut out_handle, b"\x1b_Ga=d,d=A\x1b\\");
+        let mut kitty_video_only_dirty = false;
+        if state.terminal_video.active {
+            if state.terminal_video.frame_slot.take_dirty() {
+                if state.terminal_video.is_kitty
+                    && state.terminal_video.viewport_rect.is_some()
+                    && state.terminal_video.last_kitty_emitted_seq > 0
+                {
+                    // Fast path: only a new Kitty video frame arrived — skip full ratatui redraw
+                    // so ratatui never touches/flickers cells inside the video viewport!
+                    kitty_video_only_dirty = true;
+                } else {
+                    needs_redraw = true;
                 }
             }
-            terminal.draw(|frame| ui::render_app(frame, &mut state))?;
+            let startup_grace_elapsed = state.terminal_video.frame_slot.seq() > 0
+                || state
+                    .terminal_video
+                    .started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
+            if state.terminal_video.frame_slot.has_ended()
+                && !state.has_live_ipc()
+                && startup_grace_elapsed
+            {
+                state.terminal_video.stop_session();
+                needs_redraw = true;
+            }
+        }
+
+        if needs_redraw || kitty_video_only_dirty {
+            let mut out_handle = io::stdout();
+            let _ = execute!(out_handle, BeginSynchronizedUpdate);
+            let mut flushed_all_kitty = false;
+            if needs_redraw {
+                if state.kitty_flush_needed {
+                    state.kitty_flush_needed = false;
+                    state.image_cache.clear();
+                    state.image_cache_order.clear();
+                    let is_kitty = state
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.protocol_type == ProtocolType::Kitty);
+                    if is_kitty {
+                        if state.terminal_video.active && state.terminal_video.is_kitty {
+                            // Clear all screen placements while preserving GPU image `999_001` so
+                            // paused SHM video frames stay intact through resizes, menus, and modals.
+                            let _ = std::io::Write::write_all(&mut out_handle, b"\x1b_Ga=d,d=a\x1b\\");
+                            state.terminal_video.last_kitty_emitted_rect = None;
+                        } else {
+                            let _ = std::io::Write::write_all(&mut out_handle, b"\x1b_Ga=d,d=A\x1b\\");
+                            state.terminal_video.last_kitty_emitted_rect = None;
+                            state.terminal_video.last_kitty_emitted_seq = 0;
+                        }
+                        flushed_all_kitty = true;
+                    }
+                }
+                terminal.draw(|frame| ui::render_app(frame, &mut state))?;
+            }
+
+            // Atomically replace isolated Kitty image ID `999_001` (`p=1`) in-place inside
+            // BeginSynchronizedUpdate..EndSynchronizedUpdate (NO `d=I` between frames -> zero flicker!).
+            if state.terminal_video.active && state.terminal_video.is_kitty {
+                if let Some(vp) = state.terminal_video.viewport_rect {
+                    let seq = state.terminal_video.frame_slot.seq();
+                    let rect_changed = state.terminal_video.last_kitty_emitted_rect != Some(vp);
+                    let has_new_frame = seq != state.terminal_video.last_kitty_emitted_seq;
+                    if has_new_frame {
+                        if let Some(TerminalVideoFrame::Kitty(kframe)) =
+                            state.terminal_video.frame_slot.snapshot()
+                        {
+                            let _ = kframe.write_placed_in_place(&mut out_handle, vp);
+                            state.terminal_video.last_kitty_emitted_rect = Some(vp);
+                            state.terminal_video.last_kitty_emitted_seq = seq;
+                        }
+                    } else if rect_changed || flushed_all_kitty {
+                        if let Some(TerminalVideoFrame::Kitty(kframe)) =
+                            state.terminal_video.frame_slot.snapshot()
+                        {
+                            if kframe.is_shm {
+                                let _ = place_existing_kitty_video(&mut out_handle, vp);
+                                state.terminal_video.last_kitty_emitted_rect = Some(vp);
+                            } else {
+                                let _ = kframe.write_placed_in_place(&mut out_handle, vp);
+                                state.terminal_video.last_kitty_emitted_rect = Some(vp);
+                            }
+                        }
+                    }
+                } else if state.terminal_video.last_kitty_emitted_rect.is_some() {
+                    let _ = hide_kitty_video_placement(&mut out_handle);
+                    state.terminal_video.last_kitty_emitted_rect = None;
+                }
+            } else if state.terminal_video.last_kitty_emitted_rect.is_some() {
+                let _ = clear_kitty_video(&mut out_handle);
+                state.terminal_video.last_kitty_emitted_rect = None;
+                state.terminal_video.last_kitty_emitted_seq = 0;
+            }
+
             let _ = execute!(out_handle, EndSynchronizedUpdate);
             needs_redraw = false;
         }
@@ -681,6 +766,7 @@ async fn main() -> anyhow::Result<()> {
 
         let is_animating = state.toast.is_some()
             || state.has_live_ipc()
+            || state.terminal_video.active
             || !state.loading_feeds.is_empty()
             || !state.loading_thumbs.is_empty()
             || !state.loading_comment_media.is_empty()
@@ -712,7 +798,10 @@ async fn main() -> anyhow::Result<()> {
             match ev {
                 Event::Resize(_, _) => needs_redraw = true,
                 Event::Mouse(mouse) => {
-                    if handle_mouse_event(mouse, &mut state, &pool, &tx, &client).await {
+                    let prev_vid_focused = state.terminal_video.focused;
+                    if handle_mouse_event(mouse, &mut state, &pool, &tx, &client).await
+                        || state.terminal_video.focused != prev_vid_focused
+                    {
                         needs_redraw = true;
                     }
                     if state.should_quit {
@@ -753,6 +842,10 @@ async fn main() -> anyhow::Result<()> {
         && state.has_live_ipc()
     {
         state.send_player_cmd(PlayerCommand::Stop);
+    }
+    if state.terminal_video.active || state.terminal_video.last_kitty_emitted_rect.is_some() {
+        state.terminal_video.stop_session();
+        let _ = clear_kitty_video(&mut io::stdout());
     }
     terminate_owned_player_processes();
 
@@ -2904,6 +2997,9 @@ async fn handle_app_message(
                 state.active_playback_dur = 0.0;
                 state.active_playback_synced_at = None;
                 state.reset_live_playback();
+                if state.terminal_video.active && state.terminal_video.session_id == sess {
+                    state.terminal_video.stop_session();
+                }
 
                 // Restore any fullscreen/maximized terminal that yielded so mpv could appear in front
                 if let Some((yield_addr, yield_mode)) = state.yielded_fullscreen_window.take() {
@@ -3974,6 +4070,129 @@ async fn read_pipe_ring<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec
     ring
 }
 
+fn can_use_kitty_shm() -> bool {
+    #[cfg(unix)]
+    {
+        std::env::var_os("SSH_CONNECTION").is_none() && std::env::var_os("SSH_TTY").is_none()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn resolve_terminal_box_vo(
+    mode: crate::config::VideoDisplayMode,
+    picker_is_kitty: bool,
+    has_mpv_vo_kitty: bool,
+    has_mpv_vo_tct: bool,
+    term_px_w: u32,
+) -> (TerminalBoxVo, &'static str) {
+    use crate::config::VideoDisplayMode;
+    let use_shm = can_use_kitty_shm();
+    match mode {
+        VideoDisplayMode::NativeWindow => (TerminalBoxVo::Off, ""),
+        VideoDisplayMode::TerminalBoxAuto => {
+            if picker_is_kitty && has_mpv_vo_kitty {
+                let (w, h, fps, badge) = if use_shm {
+                    if term_px_w >= 1600 {
+                        (1920, 1080, 30, "1080p")
+                    } else {
+                        (1280, 720, 30, "720p")
+                    }
+                } else {
+                    (854, 480, 24, "480p")
+                };
+                (
+                    TerminalBoxVo::Kitty {
+                        width: w,
+                        height: h,
+                        fps,
+                        use_shm,
+                    },
+                    badge,
+                )
+            } else if has_mpv_vo_tct {
+                (
+                    TerminalBoxVo::Tct {
+                        cols: 100,
+                        rows: 28,
+                        fps: 20,
+                    },
+                    "TCT",
+                )
+            } else {
+                (TerminalBoxVo::Off, "")
+            }
+        }
+        VideoDisplayMode::TerminalBoxRetro => {
+            if picker_is_kitty && has_mpv_vo_kitty {
+                (
+                    TerminalBoxVo::Kitty {
+                        width: 240,
+                        height: 135,
+                        fps: 24,
+                        use_shm,
+                    },
+                    "RETRO",
+                )
+            } else if has_mpv_vo_tct {
+                (
+                    TerminalBoxVo::Tct {
+                        cols: 80,
+                        rows: 22,
+                        fps: 20,
+                    },
+                    "RETRO",
+                )
+            } else {
+                (TerminalBoxVo::Off, "")
+            }
+        }
+        VideoDisplayMode::TerminalBoxHalfblock => {
+            if has_mpv_vo_tct {
+                (
+                    TerminalBoxVo::Tct {
+                        cols: 100,
+                        rows: 28,
+                        fps: 20,
+                    },
+                    "TCT",
+                )
+            } else {
+                (TerminalBoxVo::Off, "")
+            }
+        }
+    }
+}
+
+async fn start_terminal_box_playback(
+    video: &VideoItem,
+    start_override: Option<f64>,
+    state: &mut AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    let prev_mode = state.config.video_display_mode;
+    if !prev_mode.is_terminal_box() {
+        state.config.video_display_mode = crate::config::VideoDisplayMode::TerminalBoxAuto;
+    }
+    start_nonblocking_playback_with_live_opts(
+        video,
+        start_override,
+        false,
+        false,
+        false,
+        state,
+        pool,
+        tx,
+        client,
+    )
+    .await;
+    state.config.video_display_mode = prev_mode;
+}
+
 async fn start_nonblocking_playback(
     video: &VideoItem,
     start_override: Option<f64>,
@@ -4126,17 +4345,88 @@ async fn start_nonblocking_playback_with_live_opts(
         .as_ref()
         .map(|d| (d.height, d.fps, d.tbr_kbps));
 
+    let picker_is_kitty = state
+        .picker
+        .as_ref()
+        .is_some_and(|p| p.protocol_type == ProtocolType::Kitty);
+    let cell_w = state
+        .picker
+        .as_ref()
+        .map(|p| p.font_size.0.max(6) as u32)
+        .unwrap_or(10);
+    let term_cols = crossterm::terminal::size()
+        .map(|(w, _)| w as u32)
+        .unwrap_or(160);
+    let term_px_w = term_cols.saturating_mul(cell_w);
+    let deps = cached_dependencies();
+    let (terminal_box_vo, terminal_box_badge) = if force_audio_headless || force_audio_radio {
+        (TerminalBoxVo::Off, "")
+    } else {
+        resolve_terminal_box_vo(
+            state.config.video_display_mode,
+            picker_is_kitty,
+            deps.has_mpv_vo_kitty,
+            deps.has_mpv_vo_tct,
+            term_px_w,
+        )
+    };
+    let effective_ytdl_format = match terminal_box_vo {
+        TerminalBoxVo::Kitty { width, .. } if width <= 260 && eff_quality != Quality::AudioOnly => {
+            Quality::P480.ytdl_format_with_dub_and_codec(
+                state.config.dub_preference,
+                &state.config.dub_lang,
+                false,
+                eff_master.codec_priority,
+            )
+        }
+        TerminalBoxVo::Kitty { width, .. } if width >= 1920 && eff_quality != Quality::AudioOnly => {
+            // Honor user's quality choice up to 1080p for native 1080p SHM sharpness
+            let cap_q = match eff_quality {
+                Quality::P360 | Quality::P480 | Quality::P720 | Quality::P1080 => eff_quality,
+                _ => Quality::P1080,
+            };
+            cap_q.ytdl_format_with_dub_and_codec(
+                state.config.dub_preference,
+                &state.config.dub_lang,
+                false,
+                eff_master.codec_priority,
+            )
+        }
+        TerminalBoxVo::Kitty { .. } if eff_quality != Quality::AudioOnly => {
+            let cap_q = match eff_quality {
+                Quality::P360 | Quality::P480 | Quality::P720 => eff_quality,
+                _ => Quality::P720,
+            };
+            cap_q.ytdl_format_with_dub_and_codec(
+                state.config.dub_preference,
+                &state.config.dub_lang,
+                false,
+                eff_master.codec_priority,
+            )
+        }
+        TerminalBoxVo::Tct { .. } if eff_quality != Quality::AudioOnly => {
+            Quality::P480.ytdl_format_with_dub_and_codec(
+                state.config.dub_preference,
+                &state.config.dub_lang,
+                false,
+                eff_master.codec_priority,
+            )
+        }
+        _ => ytdl_format,
+    };
+
     let opts = PlayOptions {
         video_id: video.id.clone(),
         title: video.title.clone(),
         local_file,
-        quality_format: ytdl_format,
+        quality_format: effective_ytdl_format,
         cookies_path: cookies_path.clone(),
         mark_watched: state
             .auth_vault
             .active_account()
             .and_then(|a| a.active_profile())
             .is_none(),
+        terminal_box: terminal_box_vo,
         start_pos,
         ipc_socket: Some(sock_path.clone()),
         subtitles_enabled: state.config.subtitles_enabled,
@@ -4225,8 +4515,13 @@ async fn start_nonblocking_playback_with_live_opts(
         .categories
         .get(state.active_category)
         .is_some_and(|(c, _)| *c == Category::Music);
-    let track_owned_lifetime = force_audio_headless || force_audio_radio || is_music_category;
-    if track_owned_lifetime {
+    let is_terminal_box = opts.terminal_box.is_active();
+    let track_owned_lifetime =
+        force_audio_headless || force_audio_radio || is_music_category || is_terminal_box;
+    if track_owned_lifetime || state.terminal_video.active {
+        if state.terminal_video.active {
+            state.terminal_video.stop_session();
+        }
         terminate_owned_player_processes();
     }
 
@@ -4238,7 +4533,7 @@ async fn start_nonblocking_playback_with_live_opts(
                     register_owned_player_process(pid, Some(sock_path.clone()));
                 }
             }
-            if !opts.audio_headless {
+            if !opts.audio_headless && !is_terminal_box {
                 spawn_linux_front_task(
                     opts.auto_pip,
                     opts.auto_fullscreen,
@@ -4251,9 +4546,39 @@ async fn start_nonblocking_playback_with_live_opts(
             let stdout_pipe = child.stdout.take();
             let stderr_pipe = child.stderr.take();
             let watch_pid = player_pid;
+
+            // In Terminal Box mode, create a brand-new isolated LatestVideoSlot & session_id FIRST
+            // so a closing previous session can NEVER poison or prematurely close this video box.
+            let watch_stdout = if is_terminal_box {
+                state.active_session_id = session_id;
+                let fresh_slot = state.terminal_video.start_session(
+                    session_id,
+                    video.clone(),
+                    opts.terminal_box.is_kitty(),
+                    terminal_box_badge.to_string(),
+                );
+                if let Some(out_stream) = stdout_pipe {
+                    let (tct_cols, tct_rows) = match opts.terminal_box {
+                        TerminalBoxVo::Tct { cols, rows, .. } => (cols, rows),
+                        _ => (100, 28),
+                    };
+                    let abort = spawn_terminal_video_reader(
+                        out_stream,
+                        opts.terminal_box.is_kitty(),
+                        tct_cols,
+                        tct_rows,
+                        fresh_slot,
+                    );
+                    state.terminal_video.attach_reader(abort);
+                }
+                None
+            } else {
+                stdout_pipe
+            };
+
             tokio::spawn(async move {
                 let (out_ring, err_ring) =
-                    tokio::join!(read_pipe_ring(stdout_pipe), read_pipe_ring(stderr_pipe));
+                    tokio::join!(read_pipe_ring(watch_stdout), read_pipe_ring(stderr_pipe));
                 if let Ok(status) = child.wait().await {
                     if let Some(pid) = watch_pid {
                         unregister_owned_player_process(pid);
@@ -4332,34 +4657,11 @@ async fn start_nonblocking_playback_with_live_opts(
                 });
             }
 
-            let toast_msg = if force_audio_headless {
-                format!("▸ Playing: {}", video.title)
+            if force_audio_headless {
+                state.show_toast(format!("▸ Playing: {}", video.title));
             } else if force_audio_radio {
-                format!(
-                    "Live Radio ({} Audio-Only)",
-                    state.config.player.label()
-                )
-            } else if is_live {
-                format!(
-                    "Playing Live ({} / {})",
-                    eff_quality.label(),
-                    state.config.live_mode.label()
-                )
-            } else if state.config.network_mode.is_congested() {
-                format!(
-                    "Playing via {} ({} · {})",
-                    state.config.player.label(),
-                    eff_quality.label(),
-                    state.config.network_mode.short_badge()
-                )
-            } else {
-                format!(
-                    "Playing via {} ({})",
-                    state.config.player.label(),
-                    eff_quality.label()
-                )
-            };
-            state.show_toast(toast_msg);
+                state.show_toast("Live Radio (Audio-Only)");
+            }
 
             {
                 let has_detail_sb = !is_live
@@ -4815,6 +5117,9 @@ async fn play_music_track_at_inner(
     } else {
         if state.has_live_ipc() {
             state.send_player_cmd(PlayerCommand::Stop);
+        }
+        if state.terminal_video.active {
+            state.terminal_video.stop_session();
         }
         terminate_owned_player_processes();
         let vid_item = shelf_item_to_video_item(&track);
@@ -7317,6 +7622,23 @@ async fn apply_settings_dropdown_pick(
                 state.show_toast(format!("Video Grid Size: {}", sz.label()));
             }
         }
+        HubActionId::ThumbnailStyle => {
+            let styles = crate::config::ThumbnailStyle::all();
+            if let Some(&st) = styles.get(pick_idx) {
+                state.config.thumbnail_style = st;
+                let _ = state.config.save();
+                state.kitty_flush_needed = true;
+                state.show_toast(format!("Thumbnail Style: {}", st.label()));
+            }
+        }
+        HubActionId::VideoDisplayMode => {
+            let modes = crate::config::VideoDisplayMode::all();
+            if let Some(&m) = modes.get(pick_idx) {
+                state.config.video_display_mode = m;
+                let _ = state.config.save();
+                state.show_toast(format!("Video Display Mode: {}", m.label()));
+            }
+        }
         HubActionId::AutoUpdateMode => {
             match pick_idx {
                 0 => {
@@ -7503,6 +7825,23 @@ async fn execute_hub_action(
             state.show_toast(format!(
                 "Browse Grid Size: {}",
                 state.config.grid_card_size.label()
+            ));
+        }
+        HubActionId::ThumbnailStyle => {
+            state.config.thumbnail_style = state.config.thumbnail_style.next();
+            let _ = state.config.save();
+            state.kitty_flush_needed = true;
+            state.show_toast(format!(
+                "Thumbnail Style: {}",
+                state.config.thumbnail_style.label()
+            ));
+        }
+        HubActionId::VideoDisplayMode => {
+            state.config.video_display_mode = state.config.video_display_mode.next();
+            let _ = state.config.save();
+            state.show_toast(format!(
+                "Video Display Mode: {}",
+                state.config.video_display_mode.label()
             ));
         }
         HubActionId::ThemePalette => {
@@ -10660,6 +10999,237 @@ async fn handle_mouse_event(
         }
     }
 
+    // 0c. Active Terminal Video Right-Click Context Menu captures mouse events first
+    if state.overlay == ActiveOverlay::None {
+        if let Some(menu) = state.terminal_video.context_menu.clone() {
+            let in_rect = |r: ratatui::layout::Rect| -> bool {
+                r.width > 0
+                    && r.height > 0
+                    && mouse.column >= r.x
+                    && mouse.column < r.x + r.width
+                    && mouse.row >= r.y
+                    && mouse.row < r.y + r.height
+            };
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    if let Some((idx, _)) = menu
+                        .hitboxes
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (r, _))| in_rect(*r))
+                    {
+                        if let Some(ref mut m) = state.terminal_video.context_menu {
+                            if m.cursor != idx {
+                                m.cursor = idx;
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((_, act)) =
+                        menu.hitboxes.iter().find(|(r, _)| in_rect(*r)).copied()
+                    {
+                        state.terminal_video.context_menu = None;
+                        execute_terminal_video_menu_action(act, state);
+                        return true;
+                    }
+                    state.terminal_video.context_menu = None;
+                    state.kitty_flush_needed = true;
+                    return true;
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    state.terminal_video.context_menu = None;
+                    state.kitty_flush_needed = true;
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    // 0d. Active Terminal Video Box & Split Screen Partition Divider (captures 100% of clicks/drags/scrolls
+    //     inside the box or divider across Home, Detail, and Channel so background thumbnails NEVER fire!)
+    if state.overlay == ActiveOverlay::None && state.terminal_video.active {
+        let in_rect = |r: ratatui::layout::Rect| -> bool {
+            r.width > 0
+                && r.height > 0
+                && mouse.column >= r.x
+                && mouse.column < r.x + r.width
+                && mouse.row >= r.y
+                && mouse.row < r.y + r.height
+        };
+        let inside_box = state.terminal_video.box_rect.is_some_and(in_rect);
+        let hit_match = state
+            .terminal_video
+            .hitboxes
+            .iter()
+            .rev()
+            .find(|(r, _)| in_rect(*r))
+            .copied();
+
+        match mouse.kind {
+            MouseEventKind::Up(MouseButton::Left) => {
+                if state.terminal_video.dragging_move.is_some()
+                    || state.terminal_video.dragging_resize
+                    || state.terminal_video.dragging_divider
+                {
+                    state.terminal_video.dragging_move = None;
+                    state.terminal_video.dragging_resize = false;
+                    state.terminal_video.dragging_divider = false;
+                    state.kitty_flush_needed = true;
+                    return true;
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if state.terminal_video.dragging_divider {
+                    match state.terminal_video.layout {
+                        crate::state::TerminalVideoLayout::SplitRight => {
+                            let right_w = frame_area.right().saturating_sub(mouse.column);
+                            let pct = ((right_w as u32 * 100) / frame_area.width.max(1) as u32)
+                                .clamp(24, 74) as u16;
+                            state.terminal_video.split_pct = pct;
+                        }
+                        crate::state::TerminalVideoLayout::SplitBottom => {
+                            let bot_h = frame_area.bottom().saturating_sub(mouse.row);
+                            let pct = ((bot_h as u32 * 100) / frame_area.height.max(1) as u32)
+                                .clamp(24, 74) as u16;
+                            state.terminal_video.split_pct = pct;
+                        }
+                        crate::state::TerminalVideoLayout::Floating => {}
+                    }
+                    return true;
+                }
+                if let Some((gx, gy)) = state.terminal_video.dragging_move {
+                    let nx = mouse.column.saturating_sub(gx);
+                    let ny = mouse.row.saturating_sub(gy);
+                    state.terminal_video.anchor_pos = Some((nx, ny));
+                    return true;
+                }
+                if state.terminal_video.dragging_resize {
+                    if let Some(br) = state.terminal_video.box_rect {
+                        let new_w = mouse
+                            .column
+                            .saturating_sub(br.x)
+                            .saturating_add(1)
+                            .clamp(32, frame_area.width.saturating_sub(2).max(32));
+                        let new_h = mouse
+                            .row
+                            .saturating_sub(br.y)
+                            .saturating_add(1)
+                            .clamp(10, frame_area.height.saturating_sub(2).max(10));
+                        state.terminal_video.anchor_pos = Some((br.x, br.y));
+                        state.terminal_video.custom_size = Some((new_w, new_h));
+                        return true;
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                if inside_box || matches!(hit_match, Some((_, TerminalVideoHit::DividerDrag))) {
+                    state.terminal_video.focused = true;
+                    state.terminal_video.context_menu =
+                        Some(crate::state::TerminalVideoContextMenu {
+                            x: mouse.column,
+                            y: mouse.row,
+                            cursor: 0,
+                            hitboxes: Vec::new(),
+                        });
+                    return true;
+                }
+                // Right-click outside the video box unfocuses it so Phaenna handles it normally
+                state.terminal_video.focused = false;
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some((_, hit)) = hit_match {
+                    let was_focused = state.terminal_video.focused;
+                    state.terminal_video.focused = true;
+                    match hit {
+                        TerminalVideoHit::DividerDrag => {
+                            state.terminal_video.dragging_divider = true;
+                            return true;
+                        }
+                        TerminalVideoHit::TitleDrag => {
+                            if let Some(br) = state.terminal_video.box_rect {
+                                let gx = mouse.column.saturating_sub(br.x);
+                                let gy = mouse.row.saturating_sub(br.y);
+                                state.terminal_video.anchor_pos = Some((br.x, br.y));
+                                state.terminal_video.dragging_move = Some((gx, gy));
+                            }
+                            return true;
+                        }
+                        TerminalVideoHit::ResizeCorner => {
+                            if let Some(br) = state.terminal_video.box_rect {
+                                state.terminal_video.anchor_pos = Some((br.x, br.y));
+                                state.terminal_video.dragging_resize = true;
+                            }
+                            return true;
+                        }
+                        TerminalVideoHit::TogglePlay => {
+                            if state.has_live_ipc() {
+                                state.send_player_cmd(PlayerCommand::TogglePause);
+                            }
+                            return true;
+                        }
+                        TerminalVideoHit::Body => {
+                            // First click when unfocused focuses the video pane cleanly without accidentally
+                            // pausing; clicking when already focused toggles play/pause!
+                            if was_focused && state.has_live_ipc() {
+                                state.send_player_cmd(PlayerCommand::TogglePause);
+                            }
+                            return true;
+                        }
+                        TerminalVideoHit::ScrubBar(r) => {
+                            if state.has_live_ipc()
+                                && state.active_playback_dur > 0.5
+                                && r.width > 0
+                            {
+                                let rel = mouse.column.saturating_sub(r.x) as f64
+                                    / (r.width.saturating_sub(1).max(1) as f64);
+                                let target = (rel.clamp(0.0, 1.0)) * state.active_playback_dur;
+                                state.send_player_cmd(PlayerCommand::SeekAbsolute(target));
+                            }
+                            return true;
+                        }
+                    }
+                }
+                if inside_box {
+                    state.terminal_video.focused = true;
+                    return true;
+                }
+                // Clicking anywhere in Phaenna outside the video box shifts keyboard focus back to Phaenna
+                if state.terminal_video.focused {
+                    state.terminal_video.focused = false;
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if inside_box {
+                    if state.has_live_ipc() {
+                        let next_vol = (state.live_playback.volume + 5).clamp(0, 150);
+                        state.live_playback.volume = next_vol;
+                        state.send_player_cmd(PlayerCommand::SetVolume(next_vol));
+                    }
+                    return true;
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if inside_box {
+                    if state.has_live_ipc() {
+                        let next_vol = (state.live_playback.volume - 5).clamp(0, 150);
+                        state.live_playback.volume = next_vol;
+                        state.send_player_cmd(PlayerCommand::SetVolume(next_vol));
+                    }
+                    return true;
+                }
+            }
+            _ => {
+                if inside_box {
+                    return false;
+                }
+            }
+        }
+    }
+
     if state.overlay != ActiveOverlay::None || state.screen != Screen::Home {
         if state.overlay == ActiveOverlay::ConfirmQuit {
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
@@ -11664,13 +12234,19 @@ async fn handle_mouse_event(
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     if state.update_modal_tab_hitboxes[0].is_some_and(in_rect) {
-                        state.update_modal_tab = 0;
-                        state.update_modal_scroll = 0;
+                        if state.update_modal_tab != 0 {
+                            state.update_modal_tab = 0;
+                            state.update_modal_scroll = 0;
+                            state.kitty_flush_needed = true;
+                        }
                         return true;
                     }
                     if state.update_modal_tab_hitboxes[1].is_some_and(in_rect) {
-                        state.update_modal_tab = 1;
-                        state.update_modal_scroll = 0;
+                        if state.update_modal_tab != 1 {
+                            state.update_modal_tab = 1;
+                            state.update_modal_scroll = 0;
+                            state.kitty_flush_needed = true;
+                        }
                         return true;
                     }
                     if state.update_modal_close_hitbox.is_some_and(in_rect) {
@@ -12014,8 +12590,9 @@ async fn handle_mouse_event(
         return false;
     }
 
+    let home_area = state.screen_area.unwrap_or(frame_area);
     let [top_area, _, grid_area, footer_area] =
-        home_layout_for_mode(frame_area, state.is_lite_mode());
+        home_layout_for_mode(home_area, state.is_lite_mode());
     let active_cat = state.categories[state.active_category].0;
     let cw_deck = active_cat == Category::ContinueWatching && !state.continue_watching_grid_mode;
 
@@ -12554,9 +13131,126 @@ async fn handle_key_event(
         return false;
     }
 
+    // 0d. Active Terminal Video Right-Click Context Menu keyboard navigation
+    if let Some(menu) = state.terminal_video.context_menu.clone() {
+        let len = menu.hitboxes.len();
+        match code {
+            KeyCode::Esc => {
+                state.terminal_video.context_menu = None;
+                state.kitty_flush_needed = true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(ref mut m) = state.terminal_video.context_menu {
+                    m.cursor = m.cursor.saturating_sub(1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(ref mut m) = state.terminal_video.context_menu {
+                    if len > 0 {
+                        m.cursor = (m.cursor + 1).min(len - 1);
+                    }
+                }
+            }
+            KeyCode::Enter => {
+                if let Some((_, act)) = menu.hitboxes.get(menu.cursor).copied() {
+                    state.terminal_video.context_menu = None;
+                    execute_terminal_video_menu_action(act, state);
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
     // 1. Handle active modal overlay first
     if state.overlay != ActiveOverlay::None {
         handle_overlay_key(code, modifiers, state, pool, tx, client).await;
+        return false;
+    }
+
+    // 1b. Focused Terminal Video Box captures playback keyboard controls so users never
+    //     accidentally navigate or launch another video while controlling the active stream!
+    if state.terminal_video.active && state.terminal_video.focused {
+        match code {
+            KeyCode::Esc => {
+                state.terminal_video.focused = false;
+                state.show_toast("Focus -> Phaenna (Space still pauses video · Click video to refocus)");
+            }
+            KeyCode::Char(' ') | KeyCode::Char('k') => {
+                if state.has_live_ipc() {
+                    state.send_player_cmd(PlayerCommand::TogglePause);
+                }
+            }
+            KeyCode::Left => {
+                if state.has_live_ipc() {
+                    state.send_player_cmd(PlayerCommand::SeekRelative(-5.0));
+                }
+            }
+            KeyCode::Right => {
+                if state.has_live_ipc() {
+                    state.send_player_cmd(PlayerCommand::SeekRelative(5.0));
+                }
+            }
+            KeyCode::Char('j') => {
+                if state.has_live_ipc() {
+                    state.send_player_cmd(PlayerCommand::SeekRelative(-10.0));
+                }
+            }
+            KeyCode::Char('l') => {
+                if state.has_live_ipc() {
+                    state.send_player_cmd(PlayerCommand::SeekRelative(10.0));
+                }
+            }
+            KeyCode::Up => {
+                if state.has_live_ipc() {
+                    let next_vol = (state.live_playback.volume + 5).clamp(0, 150);
+                    state.live_playback.volume = next_vol;
+                    state.send_player_cmd(PlayerCommand::SetVolume(next_vol));
+                }
+            }
+            KeyCode::Down => {
+                if state.has_live_ipc() {
+                    let next_vol = (state.live_playback.volume - 5).clamp(0, 150);
+                    state.live_playback.volume = next_vol;
+                    state.send_player_cmd(PlayerCommand::SetVolume(next_vol));
+                }
+            }
+            KeyCode::Char('m') => {
+                if state.has_live_ipc() {
+                    state.send_player_cmd(PlayerCommand::ToggleMute);
+                }
+            }
+            KeyCode::Char('c') => {
+                if state.has_live_ipc() {
+                    let next = !state.live_playback.sub_visible;
+                    state.live_playback.sub_visible = next;
+                    state.send_player_cmd(PlayerCommand::SetSubVisible(next));
+                }
+            }
+            KeyCode::Char('-') => {
+                state.terminal_video.step_size(-10);
+                state.kitty_flush_needed = true;
+            }
+            KeyCode::Char('=') | KeyCode::Char('+') => {
+                state.terminal_video.step_size(10);
+                state.kitty_flush_needed = true;
+            }
+            KeyCode::Char('q') => {
+                execute_terminal_video_menu_action(
+                    crate::state::TerminalVideoMenuAction::Close,
+                    state,
+                );
+            }
+            KeyCode::Char('s') | KeyCode::Char(',') => {
+                state.overlay = ActiveOverlay::Settings;
+            }
+            KeyCode::Char('/') => {
+                state.terminal_video.focused = false;
+                state.overlay = ActiveOverlay::Search;
+                state.search_focus = SearchFocus::Query;
+            }
+            _ => {}
+        }
         return false;
     }
 
@@ -12872,7 +13566,11 @@ async fn handle_key_event(
                     load_more_selected_comment_replies(state, tx, client);
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
-                    if state.detail_focus_pane == 2 && code == KeyCode::Enter {
+                    if code == KeyCode::Char(' ') && state.terminal_video.active {
+                        if state.has_live_ipc() {
+                            state.send_player_cmd(PlayerCommand::TogglePause);
+                        }
+                    } else if state.detail_focus_pane == 2 && code == KeyCode::Enter {
                         let flat = state.build_comment_tree();
                         if let Some(node) = flat.get(state.detail_comment_cursor) {
                             if node.has_children {
@@ -12913,6 +13611,11 @@ async fn handle_key_event(
                     }
                 }
                 KeyCode::Char('p') => state.overlay = ActiveOverlay::PlayOptions,
+                KeyCode::Char('b') => {
+                    if let Some(vid) = state.detail_video.clone() {
+                        start_terminal_box_playback(&vid, None, state, pool, tx, client).await;
+                    }
+                }
                 KeyCode::Char('a') | KeyCode::Char('+') => {
                     if let Some(v) = state.detail_video.clone() {
                         pin_video_to_continue_watching(&v, state, pool).await;
@@ -12991,7 +13694,11 @@ async fn handle_key_event(
                     }
                 }
                 KeyCode::Char('p') | KeyCode::Char(' ') => {
-                    if let Some(v) = state.channel_videos.get(state.channel_cursor).cloned() {
+                    if code == KeyCode::Char(' ') && state.terminal_video.active {
+                        if state.has_live_ipc() {
+                            state.send_player_cmd(PlayerCommand::TogglePause);
+                        }
+                    } else if let Some(v) = state.channel_videos.get(state.channel_cursor).cloned() {
                         start_nonblocking_playback(&v, None, state, pool, tx, client).await;
                     }
                 }
@@ -13161,7 +13868,14 @@ async fn handle_key_event(
             }
         }
         KeyCode::Char(' ') => {
-            if let Some(v) = state.current_home_video() {
+            // Safety guard: whenever the Terminal Video Box is actively playing, Space ALWAYS
+            // pauses/resumes the current video instead of accidentally replacing it with another card!
+            // Use Enter or double-click when intentionally switching videos.
+            if state.terminal_video.active {
+                if state.has_live_ipc() {
+                    state.send_player_cmd(PlayerCommand::TogglePause);
+                }
+            } else if let Some(v) = state.current_home_video() {
                 start_nonblocking_playback(&v, None, state, pool, tx, client).await;
             }
         }
@@ -14939,16 +15653,23 @@ async fn handle_overlay_key(
             if matches!(code, KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right) {
                 state.update_modal_tab = (state.update_modal_tab + 1) % 2;
                 state.update_modal_scroll = 0;
+                state.kitty_flush_needed = true;
                 return;
             }
             if code == KeyCode::Char('1') {
-                state.update_modal_tab = 0;
-                state.update_modal_scroll = 0;
+                if state.update_modal_tab != 0 {
+                    state.update_modal_tab = 0;
+                    state.update_modal_scroll = 0;
+                    state.kitty_flush_needed = true;
+                }
                 return;
             }
             if code == KeyCode::Char('2') {
-                state.update_modal_tab = 1;
-                state.update_modal_scroll = 0;
+                if state.update_modal_tab != 1 {
+                    state.update_modal_tab = 1;
+                    state.update_modal_scroll = 0;
+                    state.kitty_flush_needed = true;
+                }
                 return;
             }
             match code {
@@ -15704,6 +16425,57 @@ async fn handle_login_overlay_key(
             }
             _ => {}
         },
+    }
+}
+
+fn execute_terminal_video_menu_action(
+    act: crate::state::TerminalVideoMenuAction,
+    state: &mut AppState,
+) {
+    use crate::state::TerminalVideoMenuAction;
+    match act {
+        TerminalVideoMenuAction::TogglePlay => {
+            if state.has_live_ipc() {
+                state.send_player_cmd(PlayerCommand::TogglePause);
+            }
+            state.kitty_flush_needed = true;
+        }
+        TerminalVideoMenuAction::SetLayout(layout) => {
+            state.terminal_video.layout = layout;
+            state.terminal_video.custom_size = None;
+            state.terminal_video.anchor_pos = None;
+            state.kitty_flush_needed = true;
+            state.show_toast(format!("Terminal Video: {}", layout.label()));
+        }
+        TerminalVideoMenuAction::SizePreset(pct) => {
+            state.terminal_video.apply_preset(pct);
+            state.kitty_flush_needed = true;
+        }
+        TerminalVideoMenuAction::Shrink => {
+            state.terminal_video.step_size(-10);
+            state.kitty_flush_needed = true;
+        }
+        TerminalVideoMenuAction::Grow => {
+            state.terminal_video.step_size(10);
+            state.kitty_flush_needed = true;
+        }
+        TerminalVideoMenuAction::Close => {
+            if state.has_live_ipc() {
+                state.send_player_cmd(PlayerCommand::Stop);
+            }
+            // Immediately invalidate active_session_id so any late PlaybackDone(old_sess)
+            // from the dying mpv IPC task can NEVER collide with the next launched video!
+            state.active_session_id = state.active_session_id.wrapping_add(1).max(1);
+            state.active_playback_video_id = None;
+            state.active_playback_title = None;
+            state.active_playback_pos = 0.0;
+            state.active_playback_dur = 0.0;
+            state.reset_live_playback();
+            state.terminal_video.stop_session();
+            terminate_owned_player_processes();
+            state.kitty_flush_needed = true;
+            state.show_toast("Closed Terminal Video Box");
+        }
     }
 }
 

@@ -22,6 +22,84 @@ const CYAN: Color = Color::Rgb(56, 189, 248);
 const AMBER: Color = Color::Rgb(251, 191, 36);
 const CORAL: Color = Color::Rgb(248, 113, 113);
 
+const WHATS_NEW_V2_1_DETAIL_JPG: &[u8] =
+    include_bytes!("../../assets/whats_new_v2_1_preview.jpg");
+const WHATS_NEW_V2_1_HOME_JPG: &[u8] =
+    include_bytes!("../../assets/whats_new_v2_1_preview_2.jpg");
+
+/// Render release notes alongside two stacked v2.1.0 Split Screen showcase previews when the
+/// modal is wide enough; gracefully falls back to full-width notes on compact terminals.
+fn render_notes_with_previews(
+    frame: &mut Frame,
+    area: Rect,
+    notes_lines: Vec<Line<'static>>,
+    scroll: u16,
+    accent: Color,
+    state: &mut AppState,
+) {
+    if area.width >= 88 && area.height >= 14 {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Percentage(55),
+                Constraint::Length(1),
+                Constraint::Percentage(45),
+            ])
+            .split(area);
+
+        frame.render_widget(
+            Paragraph::new(notes_lines)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            cols[0],
+        );
+
+        let previews = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(cols[2]);
+
+        let cards: [(&str, &str, &'static [u8], Rect); 2] = [
+            (
+                " Preview · Detail Split Screen ",
+                "__whats_new_v2_1_detail__",
+                WHATS_NEW_V2_1_DETAIL_JPG,
+                previews[0],
+            ),
+            (
+                " Preview · Home Split Screen ",
+                "__whats_new_v2_1_home__",
+                WHATS_NEW_V2_1_HOME_JPG,
+                previews[1],
+            ),
+        ];
+
+        for (title, cache_id, bytes, card_area) in cards {
+            let block = Block::default()
+                .title(Span::styled(
+                    title,
+                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                ))
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Color::Rgb(85, 95, 118)))
+                .style(Style::default().bg(Color::Reset));
+            let img_area = block.inner(card_area);
+            frame.render_widget(block, card_area);
+            crate::ui::components::cover::render_embedded_image_preview(
+                frame, img_area, cache_id, bytes, state,
+            );
+        }
+    } else {
+        frame.render_widget(
+            Paragraph::new(notes_lines)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            area,
+        );
+    }
+}
+
 fn notes_for_info(info: &crate::services::updater::UpdateInfo) -> Vec<String> {
     let notes = if !info.simple_notes.is_empty() {
         info.simple_notes.clone()
@@ -306,8 +384,8 @@ pub fn render_update_modal(frame: &mut Frame, state: &mut AppState) {
                 simple_notes,
                 active_tab,
                 scroll,
-                &mut state.update_modal_tab_hitboxes,
-                &mut state.update_modal_close_hitbox,
+                border_color,
+                state,
             );
         }
         Some(UpdateModalPhase::Failed { ref error }) => {
@@ -576,8 +654,8 @@ fn render_post_update_welcome(
     simple_notes: &[String],
     active_tab: usize,
     scroll: u16,
-    tab_hitboxes: &mut [Option<Rect>; 2],
-    close_hitbox: &mut Option<Rect>,
+    accent: Color,
+    state: &mut AppState,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -589,7 +667,12 @@ fn render_post_update_welcome(
         ])
         .split(area);
 
-    render_tab_bar(frame, chunks[0], active_tab, tab_hitboxes);
+    render_tab_bar(
+        frame,
+        chunks[0],
+        active_tab,
+        &mut state.update_modal_tab_hitboxes,
+    );
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -609,6 +692,12 @@ fn render_post_update_welcome(
     let mut notes_lines = Vec::new();
     if active_tab == 1 {
         push_shoutouts_section(&mut notes_lines);
+        frame.render_widget(
+            Paragraph::new(notes_lines)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            chunks[2],
+        );
     } else {
         let notes = if simple_notes.is_empty() {
             default_current_release_notes()
@@ -616,15 +705,15 @@ fn render_post_update_welcome(
             simple_notes.to_vec()
         };
         push_plain_english_section(&mut notes_lines, &notes, "What's New & Fixed:");
+        render_notes_with_previews(frame, chunks[2], notes_lines, scroll, accent, state);
     }
-    frame.render_widget(
-        Paragraph::new(notes_lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        chunks[2],
-    );
 
-    render_continue_button(frame, chunks[3], " [ Start Watching ] ", close_hitbox);
+    render_continue_button(
+        frame,
+        chunks[3],
+        " [ Start Watching ] ",
+        &mut state.update_modal_close_hitbox,
+    );
 }
 
 fn render_failed(
@@ -716,19 +805,20 @@ fn render_idle_status(
     let mut notes_lines = Vec::new();
     if active_tab == 1 {
         push_shoutouts_section(&mut notes_lines);
+        frame.render_widget(
+            Paragraph::new(notes_lines)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            chunks[2],
+        );
     } else {
         push_plain_english_section(
             &mut notes_lines,
             &default_current_release_notes(),
             "What's New & Fixed:",
         );
+        render_notes_with_previews(frame, chunks[2], notes_lines, scroll, theme.primary, state);
     }
-    frame.render_widget(
-        Paragraph::new(notes_lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        chunks[2],
-    );
 
     render_continue_button(frame, chunks[3], " [ Close ] ", &mut state.update_modal_close_hitbox);
 }

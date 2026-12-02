@@ -35,6 +35,8 @@ pub enum HubActionId {
     SubtitleCollisionGuard,
     AmbilightBorders,
     GridCardSize,
+    ThumbnailStyle,
+    VideoDisplayMode,
     ThemePalette,
     RemoteQrModal,
     CastScan,
@@ -101,6 +103,14 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
                 description: "Open videos directly in fullscreen. Press [f] or [Esc] to exit fullscreen anytime.",
             },
             HubItem {
+                id: HubActionId::VideoDisplayMode,
+                category: "PLAYBACK",
+                label: "Video Display Mode (Window / Terminal Box)",
+                keywords: "video display terminal box inline kitty tct halfblock resize window mpv",
+                badge: format!("[ {} ▾ ]", cfg.video_display_mode.short_label()),
+                description: "Play videos in an external GPU window or inside a movable, resizable box right inside Phaenna's terminal interface.",
+            },
+            HubItem {
                 id: HubActionId::SponsorBlockMode,
                 category: "PLAYBACK",
                 label: "Auto-Skip Sponsors & Intros",
@@ -123,6 +133,14 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
                 keywords: "grid size cards thumbnails large compact",
                 badge: format!("[ {} ▾ ]", cfg.grid_card_size.label()),
                 description: "Switch between larger thumbnails or more videos visible on screen.",
+            },
+            HubItem {
+                id: HubActionId::ThumbnailStyle,
+                category: "APPEARANCE & MODE",
+                label: "Thumbnail Quality & Style",
+                keywords: "thumbnail quality style retro pixel mid hd lofi halfblock aesthetic",
+                badge: format!("[ {} ▾ ]", cfg.thumbnail_style.label()),
+                description: "Pick Full HD, Retro Crisp (Mid pixel-art), Retro Lo-Fi, or Classic Half-Block terminal thumbnails.",
             },
             HubItem {
                 id: HubActionId::GoogleAccountHub,
@@ -189,6 +207,14 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
             keywords: "player mpv libmpv hwdec glsl ipc",
             badge: format!("[ {} ]", cfg.player.label()),
             description: "Uses standalone mpv with full 4K GLSL mastering, Lua HUD, PiP, and JSON-RPC IPC parity.",
+        },
+        HubItem {
+            id: HubActionId::VideoDisplayMode,
+            category: "▶ PLAYBACK & STREAMING",
+            label: "Video Display Mode (Window / Terminal Box)",
+            keywords: "video display terminal box inline kitty tct halfblock resize window mpv",
+            badge: format!("[ {} ▾ ]", cfg.video_display_mode.short_label()),
+            description: "Play in a native GPU mpv window or inside a resizable in-terminal box (Kitty Crisp, Retro Mid Pixel, or Universal Half-Block).",
         },
         HubItem {
             id: HubActionId::AutoFullscreen,
@@ -333,6 +359,14 @@ pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
             keywords: "card size grid large cinema adaptive home shorts subscriptions history watch later layout",
             badge: format!("[ {} ▾ ]", cfg.grid_card_size.short_badge()),
             description: "Switch Home -> Watch Later grid between Cinema 4×2 (Search-style large cards) and Adaptive Tall (3–4 wide 16:9 cards, zero slack).",
+        },
+        HubItem {
+            id: HubActionId::ThumbnailStyle,
+            category: "VISUALS & THEMING",
+            label: "Thumbnail Quality & Aesthetic Style",
+            keywords: "thumbnail quality style retro pixel mid hd lofi halfblock aesthetic",
+            badge: format!("[ {} ▾ ]", cfg.thumbnail_style.label()),
+            description: "Choose Full HD, Retro Crisp (Mid ~160px pixel-art), Retro Lo-Fi (~96px), or Classic Half-Block terminal thumbnails.",
         },
         HubItem {
             id: HubActionId::ThemePalette,
@@ -562,6 +596,52 @@ pub fn dropdown_options_for_action(
                 action: id,
                 title: "Video Grid Size".to_string(),
                 options: sizes
+                    .iter()
+                    .map(|(_, l, d)| ((*l).to_string(), (*d).to_string()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::ThumbnailStyle => {
+            use crate::config::ThumbnailStyle;
+            let styles = [
+                (ThumbnailStyle::FullHd, "Full HD", "Native sharp terminal graphics"),
+                (ThumbnailStyle::RetroCrisp, "Retro Crisp", "Mid 160px sharp pixel-art look"),
+                (ThumbnailStyle::RetroLoFi, "Retro Lo-Fi", "Chunky 96px retro pixel-art look"),
+                (ThumbnailStyle::ClassicHalfblock, "Half-Block", "Classic truecolor terminal blocks"),
+            ];
+            let active = styles
+                .iter()
+                .position(|(s, _, _)| *s == cfg.thumbnail_style)
+                .unwrap_or(0);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Thumbnail Quality & Style".to_string(),
+                options: styles
+                    .iter()
+                    .map(|(_, l, d)| ((*l).to_string(), (*d).to_string()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::VideoDisplayMode => {
+            use crate::config::VideoDisplayMode;
+            let modes = [
+                (VideoDisplayMode::NativeWindow, "Native Window", "External GPU mpv window (up to 4K)"),
+                (VideoDisplayMode::TerminalBoxAuto, "Terminal Box", "Crisp Kitty or Half-Block inside TUI"),
+                (VideoDisplayMode::TerminalBoxRetro, "Retro Term Box", "Mid 240px pixel-art inside TUI"),
+                (VideoDisplayMode::TerminalBoxHalfblock, "Half-Block Box", "Universal truecolor block video"),
+            ];
+            let active = modes
+                .iter()
+                .position(|(m, _, _)| *m == cfg.video_display_mode)
+                .unwrap_or(0);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Video Display Mode".to_string(),
+                options: modes
                     .iter()
                     .map(|(_, l, d)| ((*l).to_string(), (*d).to_string()))
                     .collect(),
@@ -804,7 +884,26 @@ fn render_settings_dropdown(
     theme: &crate::ui::theme::ThemePalette,
     hitboxes: &mut Vec<(Rect, SettingsHit)>,
 ) {
-    let pop_w = anchor.width.saturating_sub(14).clamp(44, 66);
+    let max_lbl = dd
+        .options
+        .iter()
+        .map(|(l, _)| l.chars().count())
+        .max()
+        .unwrap_or(14)
+        .clamp(12, 22);
+    let max_desc = dd
+        .options
+        .iter()
+        .map(|(_, d)| d.chars().count())
+        .max()
+        .unwrap_or(0);
+    let ideal_w = if max_desc > 0 {
+        (max_lbl + max_desc + 10) as u16
+    } else {
+        (max_lbl + 12).max(dd.title.chars().count() + 8) as u16
+    };
+    let max_allowed_w = anchor.width.saturating_sub(4).max(36).min(88);
+    let pop_w = ideal_w.clamp(42.min(max_allowed_w), max_allowed_w);
     let pop_h = (dd.options.len() as u16 + 2).min(anchor.height.saturating_sub(4)).max(5);
     let pop_x = anchor.x + anchor.width.saturating_sub(pop_w) / 2;
     let pop_y = anchor.y + anchor.height.saturating_sub(pop_h) / 2;
@@ -875,10 +974,12 @@ fn render_settings_dropdown(
                 Span::styled(label.clone(), style),
             ]));
         } else {
-            let desc_w = (inner.width as usize).saturating_sub(24).max(8);
+            let lbl_col = max_lbl.min((inner.width as usize).saturating_sub(14).max(10));
+            let desc_w = (inner.width as usize).saturating_sub(lbl_col + 6).max(8);
+            let lbl_trunc = crate::ui::bidi::truncate_to_width(label, lbl_col);
             lines.push(Line::from(vec![
                 Span::styled(marker, style),
-                Span::styled(format!("{:<20} ", crate::ui::bidi::truncate_to_width(label, 20)), style),
+                Span::styled(format!("{lbl_trunc:<lbl_col$}  "), style),
                 Span::styled(
                     crate::ui::bidi::truncate_to_width(desc, desc_w),
                     Style::default().fg(theme.text_dim),

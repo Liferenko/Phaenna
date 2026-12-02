@@ -189,6 +189,86 @@ pub fn is_yt_grey_placeholder(img: &DynamicImage) -> bool {
     max_chroma <= 12 && max_luma.saturating_sub(min_luma) <= 18
 }
 
+/// Apply the user's configured `ThumbnailStyle` (`FullHd`, `RetroCrisp`, `RetroLoFi`, `ClassicHalfblock`)
+/// to a decoded thumbnail image sized for `(target_w, target_h)` pixels.
+pub fn stylize_thumbnail(
+    raw_img: &DynamicImage,
+    style: crate::config::ThumbnailStyle,
+    target_w: u32,
+    target_h: u32,
+) -> DynamicImage {
+    let tw = target_w.max(32);
+    let th = target_h.max(32);
+    if let Some(retro_w) = style.pixel_art_width() {
+        if raw_img.width() == 0 || raw_img.height() == 0 {
+            return raw_img.clone();
+        }
+        // Compute proportional retro height (minimum 24px) preserving exact aspect ratio,
+        // downscale cleanly with Triangle, then upscale with Nearest for razor-sharp pixel-art blocks.
+        let aspect = raw_img.height() as f64 / raw_img.width() as f64;
+        let retro_h = ((retro_w as f64 * aspect).round() as u32).max(24);
+        let low = raw_img.resize(retro_w, retro_h, FilterType::Triangle);
+        low.resize(tw, th, FilterType::Nearest)
+    } else {
+        raw_img.resize(tw, th, FilterType::Lanczos3)
+    }
+}
+
+/// Render an embedded static preview image (e.g., What's New UI screenshots) at crisp Full HD,
+/// centered and aspect-accurate inside `area`, bypassing the user's retro thumbnail setting.
+pub fn render_embedded_image_preview(
+    frame: &mut Frame,
+    area: Rect,
+    cache_id: &str,
+    bytes: &'static [u8],
+    state: &mut crate::state::AppState,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    if !state.raw_thumbs.contains_key(cache_id) {
+        if let Ok(decoded) = image::load_from_memory(bytes) {
+            state.raw_thumbs.insert(cache_id.to_string(), decoded);
+        } else {
+            return;
+        }
+    }
+
+    let (fit_rect, font_size) = match (&state.picker, state.raw_thumbs.get(cache_id)) {
+        (Some(picker), Some(raw_img)) => (
+            fit_centered_rect(area, raw_img.width(), raw_img.height(), picker.font_size),
+            picker.font_size,
+        ),
+        _ => (area, (8, 16)),
+    };
+
+    let key = (cache_id.to_string(), fit_rect.width, fit_rect.height);
+    if !state.image_cache.contains_key(&key) {
+        if let (Some(ref mut picker), Some(raw_img)) =
+            (&mut state.picker, state.raw_thumbs.get(cache_id))
+        {
+            let (fw, fh) = font_size;
+            let px_w = (fit_rect.width as u32 * fw.max(6) as u32).max(32);
+            let px_h = (fit_rect.height as u32 * fh.max(12) as u32).max(32);
+            let scaled = raw_img.resize(px_w, px_h, FilterType::Lanczos3);
+            let proto = build_stateful_protocol(picker, scaled);
+            state.image_cache.insert(key.clone(), proto);
+            state.image_cache_order.push_back(key.clone());
+        }
+    }
+
+    if let Some(proto) = state.image_cache.get_mut(&key) {
+        frame.render_stateful_widget(
+            StatefulImage::new(None).resize(Resize::Fit(Some(FilterType::Lanczos3))),
+            fit_rect,
+            proto,
+        );
+    } else if let Some(img) = state.raw_thumbs.get(cache_id) {
+        frame.render_widget(HalfblockCover { image: img }, area);
+    }
+}
+
 /// Render 100% of the full thumbnail at accurate aspect scale, centered inside `area`.
 pub fn render_thumbnail_cover(
     frame: &mut Frame,
@@ -199,6 +279,14 @@ pub fn render_thumbnail_cover(
 ) {
     if area.width == 0 || area.height == 0 {
         return;
+    }
+
+    let thumb_style = state.config.thumbnail_style;
+    if thumb_style == crate::config::ThumbnailStyle::ClassicHalfblock {
+        if let Some(img) = state.raw_thumbs.get(video_id) {
+            frame.render_widget(HalfblockCover { image: img }, area);
+            return;
+        }
     }
 
     let (fit_rect, font_size) = match (&state.picker, state.raw_thumbs.get(video_id)) {
@@ -231,15 +319,20 @@ pub fn render_thumbnail_cover(
         let (fw, fh) = font_size;
         let px_w = (fit_rect.width as u32 * fw.max(6) as u32).max(32);
         let px_h = (fit_rect.height as u32 * fh.max(12) as u32).max(32);
-        let scaled = raw_img.resize(px_w, px_h, FilterType::Lanczos3);
+        let scaled = stylize_thumbnail(raw_img, thumb_style, px_w, px_h);
         let proto = build_stateful_protocol(picker, scaled);
         state.image_cache.insert(key.clone(), proto);
         state.image_cache_order.push_back(key.clone());
     }
 
     if let Some(proto) = state.image_cache.get_mut(&key) {
+        let fit_filter = if thumb_style.pixel_art_width().is_some() {
+            FilterType::Nearest
+        } else {
+            FilterType::Lanczos3
+        };
         frame.render_stateful_widget(
-            StatefulImage::new(None).resize(Resize::Fit(Some(FilterType::Lanczos3))),
+            StatefulImage::new(None).resize(Resize::Fit(Some(fit_filter))),
             fit_rect,
             proto,
         );
@@ -557,5 +650,28 @@ mod tests {
             *p = image::Rgb([(x * 2) as u8, (y * 2) as u8, 220]);
         }
         assert!(!is_yt_grey_placeholder(&DynamicImage::ImageRgb8(real_cover)));
+    }
+
+    #[test]
+    fn test_stylize_thumbnail_preserves_aspect_and_pixel_blocks() {
+        use crate::config::ThumbnailStyle;
+        let mut grad = image::RgbImage::new(640, 360);
+        for (x, y, p) in grad.enumerate_pixels_mut() {
+            *p = image::Rgb([(x * 255 / 640) as u8, (y * 255 / 360) as u8, 128]);
+        }
+        let src = DynamicImage::ImageRgb8(grad);
+
+        let full = stylize_thumbnail(&src, ThumbnailStyle::FullHd, 480, 270);
+        assert_eq!((full.width(), full.height()), (480, 270));
+
+        let crisp = stylize_thumbnail(&src, ThumbnailStyle::RetroCrisp, 480, 270);
+        assert_eq!((crisp.width(), crisp.height()), (480, 270));
+
+        let lofi = stylize_thumbnail(&src, ThumbnailStyle::RetroLoFi, 480, 270);
+        assert_eq!((lofi.width(), lofi.height()), (480, 270));
+
+        // RetroLoFi (96px quantized -> 480px nearest) has 5px wide flat horizontal blocks.
+        let lofi_rgb = lofi.to_rgb8();
+        assert_eq!(lofi_rgb.get_pixel(0, 100), lofi_rgb.get_pixel(2, 100));
     }
 }

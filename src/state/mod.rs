@@ -1325,6 +1325,314 @@ pub enum LoginHit {
     GuestMode,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalVideoLayout {
+    #[default]
+    Floating,
+    SplitRight,
+    SplitBottom,
+}
+
+impl TerminalVideoLayout {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Floating => "Floating Box",
+            Self::SplitRight => "Split Screen (Right)",
+            Self::SplitBottom => "Split Screen (Bottom)",
+        }
+    }
+
+    pub const fn is_split(self) -> bool {
+        !matches!(self, Self::Floating)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalVideoMenuAction {
+    TogglePlay,
+    SetLayout(TerminalVideoLayout),
+    SizePreset(u16),
+    Shrink,
+    Grow,
+    Close,
+}
+
+#[derive(Debug, Clone)]
+pub struct TerminalVideoContextMenu {
+    pub x: u16,
+    pub y: u16,
+    pub cursor: usize,
+    pub hitboxes: Vec<(Rect, TerminalVideoMenuAction)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalVideoHit {
+    TitleDrag,
+    DividerDrag,
+    ResizeCorner,
+    TogglePlay,
+    ScrubBar(Rect),
+    Body,
+}
+
+/// Interactive state for Phaenna's live-resizable In-Terminal Video Box (`vo=kitty` / `vo=tct`).
+pub struct TerminalVideoBoxState {
+    pub active: bool,
+    /// Playback session ID owning this Terminal Video Box (prevents stale `PlaybackDone(old_sess)` races).
+    pub session_id: u64,
+    /// When the current Terminal Video Box session launched (prevents premature startup teardown).
+    pub started_at: Option<std::time::Instant>,
+    /// True when keyboard focus is on the Terminal Video Box (playback keys active); false when browsing Phaenna.
+    pub focused: bool,
+    pub is_kitty: bool,
+    pub video_id: String,
+    pub title: String,
+    pub engine_badge: String,
+    pub last_video: Option<crate::db::cache::VideoItem>,
+    /// Layout mode: Floating overlay box, Split Screen (Right), or Split Screen (Bottom).
+    pub layout: TerminalVideoLayout,
+    /// Video pane percentage in Split Screen mode (`24..=74`), default `46`.
+    pub split_pct: u16,
+    /// Target box width as a percentage of terminal width in Floating mode (`26..=96`), default `52`.
+    pub width_pct: u16,
+    /// Optional explicit user-dragged cell size `(cols, rows)` overriding `width_pct` in Floating mode.
+    pub custom_size: Option<(u16, u16)>,
+    /// Optional explicit user-dragged top-left position `(x, y)` (defaults to bottom-right dock).
+    pub anchor_pos: Option<(u16, u16)>,
+    /// Drag-move offset `(grab_dx, grab_dy)` from box top-left while left mouse is held on title bar.
+    pub dragging_move: Option<(u16, u16)>,
+    /// True while dragging the bottom-right `◢` resize handle in Floating mode.
+    pub dragging_resize: bool,
+    /// True while dragging the vertical/horizontal partition bar in Split Screen mode.
+    pub dragging_divider: bool,
+    /// Last rendered partition divider rectangle (in Split Screen mode).
+    pub divider_rect: Option<Rect>,
+    /// Last rendered outer box rectangle (used for mouse hit-testing & occlusion).
+    pub box_rect: Option<Rect>,
+    /// Last rendered inner video viewport rectangle (exact placement rect for Kitty `i=999001`).
+    pub viewport_rect: Option<Rect>,
+    /// Last Kitty placement rect actually written to stdout (detects move/resize for ghost-free clear).
+    pub last_kitty_emitted_rect: Option<Rect>,
+    /// Last Kitty frame sequence number emitted to stdout.
+    pub last_kitty_emitted_seq: u64,
+    /// Active right-click context menu for Terminal Video Box controls.
+    pub context_menu: Option<TerminalVideoContextMenu>,
+    /// Single-slot thread-safe frame mailbox fed by the async `mpv` stdout pipe reader.
+    pub frame_slot: std::sync::Arc<crate::services::terminal_video::LatestVideoSlot>,
+    /// Abort handle for the currently running stdout frame reader task.
+    pub reader_abort: Option<tokio::task::AbortHandle>,
+    /// Clickable hitboxes inside the Terminal Video Box.
+    pub hitboxes: Vec<(Rect, TerminalVideoHit)>,
+}
+
+impl Default for TerminalVideoBoxState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            session_id: 0,
+            started_at: None,
+            focused: false,
+            is_kitty: false,
+            video_id: String::new(),
+            title: String::new(),
+            engine_badge: String::new(),
+            last_video: None,
+            layout: TerminalVideoLayout::Floating,
+            split_pct: 46,
+            width_pct: 52,
+            custom_size: None,
+            anchor_pos: None,
+            dragging_move: None,
+            dragging_resize: false,
+            dragging_divider: false,
+            divider_rect: None,
+            box_rect: None,
+            viewport_rect: None,
+            last_kitty_emitted_rect: None,
+            last_kitty_emitted_seq: 0,
+            context_menu: None,
+            frame_slot: std::sync::Arc::new(crate::services::terminal_video::LatestVideoSlot::new()),
+            reader_abort: None,
+            hitboxes: Vec::new(),
+        }
+    }
+}
+
+impl TerminalVideoBoxState {
+    /// Start a new Terminal Video Box session with an isolated `session_id` and fresh `LatestVideoSlot`.
+    /// Returns the fresh `Arc<LatestVideoSlot>` to hand exclusively to this session's stdout reader.
+    pub fn start_session(
+        &mut self,
+        session_id: u64,
+        video: crate::db::cache::VideoItem,
+        is_kitty: bool,
+        engine_badge: String,
+    ) -> std::sync::Arc<crate::services::terminal_video::LatestVideoSlot> {
+        if let Some(old) = self.reader_abort.take() {
+            old.abort();
+        }
+        let fresh_slot =
+            std::sync::Arc::new(crate::services::terminal_video::LatestVideoSlot::new());
+        self.frame_slot = fresh_slot.clone();
+        self.active = true;
+        self.session_id = session_id;
+        self.started_at = Some(std::time::Instant::now());
+        self.focused = true;
+        self.is_kitty = is_kitty;
+        self.video_id = video.id.clone();
+        self.title = video.title.clone();
+        self.last_video = Some(video);
+        self.engine_badge = engine_badge;
+        self.dragging_move = None;
+        self.dragging_resize = false;
+        self.dragging_divider = false;
+        self.context_menu = None;
+        self.last_kitty_emitted_seq = 0;
+        fresh_slot
+    }
+
+    pub fn attach_reader(&mut self, abort: tokio::task::AbortHandle) {
+        if let Some(old) = self.reader_abort.replace(abort) {
+            old.abort();
+        }
+    }
+
+    pub fn stop_session(&mut self) {
+        if let Some(old) = self.reader_abort.take() {
+            old.abort();
+        }
+        self.frame_slot =
+            std::sync::Arc::new(crate::services::terminal_video::LatestVideoSlot::new());
+        self.active = false;
+        self.session_id = 0;
+        self.started_at = None;
+        self.focused = false;
+        self.dragging_move = None;
+        self.dragging_resize = false;
+        self.dragging_divider = false;
+        self.divider_rect = None;
+        self.box_rect = None;
+        self.viewport_rect = None;
+        self.context_menu = None;
+        self.hitboxes.clear();
+    }
+
+    pub fn step_size(&mut self, delta_pct: i16) {
+        if self.layout.is_split() {
+            self.split_pct = (self.split_pct as i16 + delta_pct).clamp(24, 74) as u16;
+        } else {
+            self.custom_size = None;
+            let next = (self.width_pct as i16 + delta_pct).clamp(26, 96) as u16;
+            self.width_pct = next;
+            if next >= 90 {
+                self.anchor_pos = None;
+            }
+        }
+    }
+
+    pub fn apply_preset(&mut self, pct: u16) {
+        if self.layout.is_split() {
+            self.split_pct = pct.clamp(24, 74);
+        } else {
+            self.custom_size = None;
+            self.width_pct = pct.clamp(26, 96);
+            if self.width_pct >= 90 {
+                self.anchor_pos = None;
+            }
+        }
+    }
+
+    /// Compute `(phaenna_area, divider_rect, video_pane_rect)` when in Split Screen mode.
+    /// Returns `None` if in Floating mode or if the terminal is too small to split cleanly.
+    pub fn compute_split_areas(&self, frame_area: Rect) -> Option<(Rect, Rect, Rect)> {
+        if !self.active || !self.layout.is_split() {
+            return None;
+        }
+        match self.layout {
+            TerminalVideoLayout::SplitRight => {
+                if frame_area.width < 72 || frame_area.height < 14 {
+                    return None;
+                }
+                let max_v = frame_area.width.saturating_sub(38).max(30);
+                let vid_w = ((frame_area.width as u32 * self.split_pct as u32) / 100) as u16;
+                let vid_w = vid_w.clamp(30, max_v);
+                let left_w = frame_area.width.saturating_sub(vid_w + 1);
+                let phaenna_area = Rect::new(frame_area.x, frame_area.y, left_w, frame_area.height);
+                let div_area = Rect::new(phaenna_area.right(), frame_area.y, 1, frame_area.height);
+                let vid_area = Rect::new(div_area.right(), frame_area.y, vid_w, frame_area.height);
+                Some((phaenna_area, div_area, vid_area))
+            }
+            TerminalVideoLayout::SplitBottom => {
+                if frame_area.width < 48 || frame_area.height < 22 {
+                    return None;
+                }
+                let max_v = frame_area.height.saturating_sub(12).max(9);
+                let vid_h = ((frame_area.height as u32 * self.split_pct as u32) / 100) as u16;
+                let vid_h = vid_h.clamp(9, max_v);
+                let top_h = frame_area.height.saturating_sub(vid_h + 1);
+                let phaenna_area = Rect::new(frame_area.x, frame_area.y, frame_area.width, top_h);
+                let div_area = Rect::new(frame_area.x, phaenna_area.bottom(), frame_area.width, 1);
+                let vid_area = Rect::new(frame_area.x, div_area.bottom(), frame_area.width, vid_h);
+                Some((phaenna_area, div_area, vid_area))
+            }
+            TerminalVideoLayout::Floating => None,
+        }
+    }
+
+    /// Compute the aspect-locked floating outer box `Rect` clamped safely inside `frame_area`.
+    pub fn compute_rect(&self, frame_area: Rect, font_size: (u16, u16)) -> Option<Rect> {
+        if !self.active || frame_area.width < 34 || frame_area.height < 11 {
+            return None;
+        }
+        if let Some((_, _, vid_area)) = self.compute_split_areas(frame_area) {
+            return Some(vid_area);
+        }
+        let max_w = frame_area.width.saturating_sub(2).max(32);
+        let max_h = frame_area.height.saturating_sub(3).max(10);
+        let fw = font_size.0.max(6) as f64;
+        let fh = font_size.1.max(12) as f64;
+
+        let (box_w, box_h) = if let Some((cw, ch)) = self.custom_size {
+            (cw.clamp(32, max_w), ch.clamp(10, max_h))
+        } else {
+            let target_w = ((frame_area.width as u32 * self.width_pct as u32) / 100) as u16;
+            let mut w = target_w.clamp(34, max_w);
+            let inner_w = w.saturating_sub(2).max(16) as f64;
+            let ideal_inner_h = (inner_w * fw * 9.0 / (16.0 * fh)).round() as u16;
+            let mut h = ideal_inner_h.saturating_add(3);
+            if h > max_h {
+                h = max_h;
+                let inner_h = h.saturating_sub(3).max(6) as f64;
+                let fit_inner_w = (inner_h * fh * 16.0 / (9.0 * fw)).round() as u16;
+                w = fit_inner_w.saturating_add(2).clamp(32, max_w);
+            }
+            (w, h.clamp(10, max_h))
+        };
+
+        let (x, y) = if self.width_pct >= 90 && self.custom_size.is_none() && self.anchor_pos.is_none() {
+            // Centered theatre box for [Max]
+            let cx = frame_area.x + frame_area.width.saturating_sub(box_w) / 2;
+            let cy = frame_area.y + frame_area.height.saturating_sub(box_h) / 2;
+            (cx, cy)
+        } else if let Some((ax, ay)) = self.anchor_pos {
+            let max_x = frame_area.x + frame_area.width.saturating_sub(box_w);
+            let max_y = frame_area.y + frame_area.height.saturating_sub(box_h);
+            (ax.clamp(frame_area.x, max_x), ay.clamp(frame_area.y, max_y))
+        } else {
+            // Default bottom-right dock with a 1-cell breathing margin above bottom bar
+            let dx = frame_area
+                .x
+                .saturating_add(frame_area.width.saturating_sub(box_w).saturating_sub(1));
+            let dy = frame_area
+                .y
+                .saturating_add(frame_area.height.saturating_sub(box_h).saturating_sub(2));
+            (dx, dy)
+        };
+
+        Some(Rect::new(x, y, box_w, box_h))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsDropdownState {
     pub action: crate::ui::settings::HubActionId,
@@ -1746,6 +2054,9 @@ pub struct AppState {
     pub settings_hitboxes: Vec<(Rect, SettingsHit)>,
     pub settings_dropdown: Option<SettingsDropdownState>,
     pub login_hitboxes: Vec<(Rect, LoginHit)>,
+    pub terminal_video: TerminalVideoBoxState,
+    /// Active content area used for Home / Detail / Channel (full frame or left/top Split Screen pane).
+    pub screen_area: Option<Rect>,
     pub update_status: Option<String>,
     pub update_progress: f32,
     pub is_checking_update: bool,
@@ -1996,6 +2307,8 @@ impl AppState {
             settings_hitboxes: Vec::new(),
             settings_dropdown: None,
             login_hitboxes: Vec::new(),
+            terminal_video: TerminalVideoBoxState::default(),
+            screen_area: None,
             update_status: None,
             update_progress: 0.0,
             is_checking_update: false,

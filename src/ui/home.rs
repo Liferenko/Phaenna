@@ -488,6 +488,8 @@ pub fn render_home_screen(frame: &mut Frame, state: &mut AppState, modal_rect: O
         .map(|(c, _)| *c)
         .unwrap_or(Category::Recommended);
 
+    let screen_area = state.screen_area.unwrap_or_else(|| frame.area());
+
     if active_cat == Category::Music
         && state.music.section == crate::state::YtmSection::Karaoke
         && state.music.karaoke.fullscreen
@@ -495,12 +497,12 @@ pub fn render_home_screen(frame: &mut Frame, state: &mut AppState, modal_rect: O
         state.top_account_hitbox = None;
         state.top_whats_new_hitbox = None;
         state.live_playback.now_playing_hitboxes.clear();
-        crate::ui::music::render_music_workspace(frame, frame.area(), state, modal_rect);
+        crate::ui::music::render_music_workspace(frame, screen_area, state, modal_rect);
         return;
     }
 
     let [top_area, hero_area, mut grid_area, _footer_area] =
-        home_layout_for_mode(frame.area(), state.is_lite_mode());
+        home_layout_for_mode(screen_area, state.is_lite_mode());
     render_top_bar(frame, top_area, state);
 
     if active_cat == Category::Music {

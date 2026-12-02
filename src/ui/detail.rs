@@ -237,7 +237,7 @@ pub fn render_detail_screen(frame: &mut Frame, state: &mut AppState, modal_rect:
         return;
     };
     let pal = state.active_palette_for(Some(&video.id));
-    let area = frame.area();
+    let area = state.screen_area.unwrap_or_else(|| frame.area());
     let now_unix = unix_now_secs();
 
     let show_np = state.has_live_ipc() && area.height >= 24;

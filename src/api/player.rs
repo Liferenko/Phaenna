@@ -123,6 +123,8 @@ pub fn terminate_owned_player_processes() {
 pub struct DependencyStatus {
     pub has_ytdlp: bool,
     pub has_mpv: bool,
+    pub has_mpv_vo_kitty: bool,
+    pub has_mpv_vo_tct: bool,
     pub has_deno: bool,
     pub has_ffmpeg: bool,
     pub popup_browser: Option<&'static str>,
@@ -202,9 +204,37 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     extras.into_iter().find(|p| is_executable(p))
 }
 
+fn probe_mpv_terminal_vos(mpv_bin: &Path) -> (bool, bool) {
+    let out = std::process::Command::new(mpv_bin)
+        .arg("--vo=help")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(output) = out else {
+        return (false, false);
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut has_kitty = false;
+    let mut has_tct = false;
+    for line in text.lines() {
+        let first = line.split_whitespace().next().unwrap_or("");
+        if first == "kitty" {
+            has_kitty = true;
+        } else if first == "tct" {
+            has_tct = true;
+        }
+    }
+    (has_kitty, has_tct)
+}
+
 pub fn detect_dependencies() -> DependencyStatus {
     let has_ytdlp = find_binary("yt-dlp").is_some();
-    let has_mpv = find_binary("mpv").is_some();
+    let mpv_bin = find_binary("mpv");
+    let has_mpv = mpv_bin.is_some();
+    let (has_mpv_vo_kitty, has_mpv_vo_tct) = mpv_bin
+        .as_deref()
+        .map(probe_mpv_terminal_vos)
+        .unwrap_or((false, false));
     let has_deno = find_binary("deno").is_some();
     let has_ffmpeg = find_binary("ffmpeg").is_some();
     let popup_browser = crate::services::auth::detect_popup_browser().map(|(label, _)| label);
@@ -212,6 +242,8 @@ pub fn detect_dependencies() -> DependencyStatus {
     DependencyStatus {
         has_ytdlp,
         has_mpv,
+        has_mpv_vo_kitty,
+        has_mpv_vo_tct,
         has_deno,
         has_ffmpeg,
         popup_browser,
@@ -230,6 +262,34 @@ pub fn is_player_installed(_player: Player) -> bool {
     cached_dependencies().has_mpv
 }
 
+/// Video output mode when rendering playback inside Phaenna's resizable Terminal Video Box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalBoxVo {
+    #[default]
+    Off,
+    /// Crisp or Retro-Mid RGB24 frames via `mpv --vo=kitty` piped over stdout (isolated Kitty ID).
+    /// When `use_shm` is true (Linux/macOS local sessions), uses POSIX shared memory (`t=s`)
+    /// for native 720p/1080p @ 30fps sharpness with ~2 KB/s pipe overhead.
+    Kitty {
+        width: u32,
+        height: u32,
+        fps: u8,
+        use_shm: bool,
+    },
+    /// Universal truecolor half-block (`▄`) frames via `mpv --vo=tct` piped over stdout.
+    Tct { cols: u16, rows: u16, fps: u8 },
+}
+
+impl TerminalBoxVo {
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub const fn is_kitty(self) -> bool {
+        matches!(self, Self::Kitty { .. })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PlayOptions {
     pub video_id: String,
@@ -242,6 +302,8 @@ pub struct PlayOptions {
     /// so watch history doesn't leak onto the personal channel (Phaenna's `WatchtimeTracker` already
     /// syncs watch history & progress to the brand channel with `X-Goog-PageId`).
     pub mark_watched: bool,
+    /// Optional embedded in-terminal video box VO (`Off` = normal external GPU `mpv` window).
+    pub terminal_box: TerminalBoxVo,
     pub start_pos: Option<f64>,
     pub ipc_socket: Option<String>,
     pub subtitles_enabled: bool,
@@ -2491,6 +2553,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
     let hwdec_val = eff_master.hwdec.effective_mpv_value();
     let dev = crate::services::platform::detect_device_profile();
     let caps = crate::services::platform::detect_player_capabilities();
+    let is_terminal_box = !opts.audio_headless && opts.terminal_box.is_active();
     let mut flags = if opts.audio_headless {
         vec![
             "cache=yes".to_string(),
@@ -2516,6 +2579,48 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             "pause=no".to_string(),
             "cache-pause-initial=no".to_string(),
         ]
+    } else if is_terminal_box {
+        let mut f = vec![
+            "hwdec=auto-safe".to_string(),
+            "cache=yes".to_string(),
+            format!("demuxer-max-bytes={max_buf}"),
+            format!("demuxer-max-back-bytes={back_buf}"),
+            "audio-stream-silence=yes".to_string(),
+            format!("force-media-title={}", opts.title),
+        ];
+        match opts.terminal_box {
+            TerminalBoxVo::Kitty {
+                width,
+                height,
+                fps,
+                use_shm,
+            } => {
+                f.push("vo=kitty".to_string());
+                f.push("vo-kitty-alt-screen=no".to_string());
+                f.push("vo-kitty-config-clear=no".to_string());
+                f.push(format!(
+                    "vo-kitty-use-shm={}",
+                    if use_shm { "yes" } else { "no" }
+                ));
+                f.push(format!("vo-kitty-width={}", width.clamp(160, 1920)));
+                f.push(format!("vo-kitty-height={}", height.clamp(90, 1080)));
+                f.push("vo-kitty-cols=80".to_string());
+                f.push("vo-kitty-rows=24".to_string());
+                f.push(format!("vf=fps={}", fps.clamp(12, 60)));
+            }
+            TerminalBoxVo::Tct { cols, rows, fps } => {
+                f.push("vo=tct".to_string());
+                f.push("vo-tct-algo=half-blocks".to_string());
+                f.push(format!("vo-tct-width={}", cols.max(32)));
+                f.push(format!("vo-tct-height={}", rows.max(12)));
+                f.push(format!("vf=fps={}", fps.clamp(12, 24)));
+            }
+            TerminalBoxVo::Off => {}
+        }
+        if opts.quality_format.starts_with("bestaudio") {
+            f.push("vid=no".to_string());
+        }
+        f
     } else {
         let mut f = vec![
             format!("hwdec={hwdec_val}"),
@@ -2533,7 +2638,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
         f
     };
 
-    if !opts.audio_headless {
+    if !opts.audio_headless && !is_terminal_box {
         if let Some(focus_flag) = caps.focus_on_open_flag() {
             flags.push(focus_flag.to_string());
         }
@@ -2571,7 +2676,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             sanitize_script_opt(&ytdlp_path.to_string_lossy())
         ));
     }
-    if !opts.audio_headless {
+    if !opts.audio_headless && !is_terminal_box {
         if let Some(lua_path) = prepare_loading_overlay_script() {
             flags.push(format!("script={}", lua_path.to_string_lossy()));
             let safe_title = sanitize_script_opt(&opts.title);
@@ -2689,9 +2794,15 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             script_opt_parts.push(format!("phaenna_live_target={tgt:.1}"));
             script_opt_parts.push(format!("phaenna_live_speed={spd:.2}"));
         }
-    } else if opts.audio_headless || opts.performance_mode == PerformanceMode::Efficient {
+    } else if opts.audio_headless
+        || is_terminal_box
+        || opts.performance_mode == PerformanceMode::Efficient
+    {
         flags.push("video-sync=audio".to_string());
         flags.push("interpolation=no".to_string());
+        if is_terminal_box && !opts.is_live {
+            flags.push("hr-seek=yes".to_string());
+        }
         if opts.local_file.is_none() {
             flags.push(format!(
                 "demuxer-readahead-secs={}",
@@ -2881,9 +2992,10 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
         }
     }
 
-    // Bypass heavy 4K GLSL shader chains in LowLatency / BalancedLive or headless audio mode.
-    let allow_shaders =
-        !opts.audio_headless && (!use_live_pipeline || opts.live_mode == LiveStreamMode::SmoothDvr);
+    // Bypass heavy 4K GLSL shader chains in LowLatency / BalancedLive, Terminal Box, or headless audio mode.
+    let allow_shaders = !opts.audio_headless
+        && !is_terminal_box
+        && (!use_live_pipeline || opts.live_mode == LiveStreamMode::SmoothDvr);
     if allow_shaders {
         if let Some(shaders) = prepare_video_shaders_with_mastering(
             opts.shader_mode,
@@ -2948,6 +3060,12 @@ pub fn build_mpv_args(opts: &PlayOptions) -> Vec<String> {
         vec![
             "--idle=yes".to_string(),
             "--force-window=no".to_string(),
+        ]
+    } else if opts.terminal_box.is_active() {
+        vec![
+            "--idle=yes".to_string(),
+            "--no-input-terminal".to_string(),
+            "--really-quiet".to_string(),
         ]
     } else {
         vec!["--force-window=immediate".to_string()]
@@ -3087,6 +3205,7 @@ mod tests {
             quality_format: "bestvideo[height<=1080]+bestaudio/best".to_string(),
             cookies_path: None,
             mark_watched: true,
+            terminal_box: TerminalBoxVo::Off,
             start_pos: Some(42.5),
             ipc_socket: Some("/tmp/yt-test.sock".to_string()),
             subtitles_enabled: true,
@@ -3185,6 +3304,7 @@ mod tests {
             quality_format: "bestvideo[height<=?4320][vcodec^=av01]+bestaudio/best".to_string(),
             cookies_path: None,
             mark_watched: true,
+            terminal_box: TerminalBoxVo::Off,
             start_pos: Some(18.0),
             ipc_socket: Some("/tmp/phaenna-mpv.sock".to_string()),
             subtitles_enabled: true,
@@ -3247,6 +3367,7 @@ mod tests {
             quality_format: "best[height<=?1080][vcodec!^=av01][protocol^=m3u8]/best".to_string(),
             cookies_path: None,
             mark_watched: true,
+            terminal_box: TerminalBoxVo::Off,
             start_pos: Some(120.0),
             ipc_socket: None,
             subtitles_enabled: false,
@@ -3316,6 +3437,7 @@ mod tests {
             quality_format: "bestvideo[height<=?720]+bestaudio/best".to_string(),
             cookies_path: None,
             mark_watched: true,
+            terminal_box: TerminalBoxVo::Off,
             start_pos: None,
             ipc_socket: None,
             subtitles_enabled: false,
@@ -3489,6 +3611,7 @@ mod tests {
             quality_format: "bestvideo+bestaudio/best".to_string(),
             cookies_path: None,
             mark_watched: true,
+            terminal_box: TerminalBoxVo::Off,
             start_pos: None,
             ipc_socket: None,
             subtitles_enabled: false,
@@ -3540,6 +3663,7 @@ mod tests {
             quality_format: "bestaudio/best".to_string(),
             cookies_path: None,
             mark_watched: true,
+            terminal_box: TerminalBoxVo::Off,
             start_pos: None,
             ipc_socket: Some("/tmp/phaenna-music.sock".to_string()),
             subtitles_enabled: false,
@@ -3693,5 +3817,84 @@ mod tests {
         assert!(fallback.contains("stereotools="));
         assert!(fallback.contains("atempo=0.9000"), "got {fallback}");
         assert!(!fallback.contains("rubberband"));
+    }
+
+    #[test]
+    fn test_terminal_box_mpv_args_for_kitty_and_tct() {
+        let base = PlayOptions {
+            video_id: "dQw4w9WgXcQ".to_string(),
+            title: "Test Stream".to_string(),
+            local_file: None,
+            quality_format: "bestvideo[height<=?720]+bestaudio/best".to_string(),
+            cookies_path: None,
+            mark_watched: true,
+            terminal_box: TerminalBoxVo::Kitty {
+                width: 1280,
+                height: 720,
+                fps: 30,
+                use_shm: true,
+            },
+            start_pos: None,
+            ipc_socket: Some("/tmp/phaenna-tbox.sock".to_string()),
+            subtitles_enabled: true,
+            sub_lang: Some("en".to_string()),
+            sub_url: None,
+            sub_style: SubtitleStyleConfig::default(),
+            shader_mode: VideoShaderMode::Reference4K,
+            mastering_profile: VideoMasteringProfile::StandardHd,
+            performance_mode: PerformanceMode::Balanced,
+            manual_mastering: ManualMasteringConfig::default(),
+            motion_mode: MotionMode::Cadence,
+            dub_preference: DubPreference::OriginalOnly,
+            dub_lang: "en".to_string(),
+            audio_multistreams: true,
+            audio_loudnorm: false,
+            audio_filter_chain: Some("lavfi=[equalizer=f=60:t=q:w=1.4:g=3]".to_string()),
+            is_live: false,
+            live_mode: LiveStreamMode::BalancedLive,
+            live_from_start: false,
+            live_auto_catchup: true,
+            network_mode: NetworkMode::Normal,
+            force_ipv4: false,
+            audio_headless: false,
+            auto_fullscreen: true,
+            auto_pip: false,
+            loading_art_dir: None,
+            loading_variant_idx: 0,
+            loading_channel: "Test".to_string(),
+            loading_quality: "720P".to_string(),
+            picture: PictureGrade::default(),
+            direct_stream: None,
+        };
+
+        let kitty_args = build_mpv_args(&base);
+        assert!(kitty_args.contains(&"--no-input-terminal".to_string()));
+        assert!(kitty_args.contains(&"--really-quiet".to_string()));
+        assert!(kitty_args.contains(&"--vo=kitty".to_string()));
+        assert!(kitty_args.contains(&"--vo-kitty-alt-screen=no".to_string()));
+        assert!(kitty_args.contains(&"--vo-kitty-config-clear=no".to_string()));
+        assert!(kitty_args.contains(&"--vo-kitty-use-shm=yes".to_string()));
+        assert!(kitty_args.contains(&"--vo-kitty-width=1280".to_string()));
+        assert!(kitty_args.contains(&"--vo-kitty-height=720".to_string()));
+        assert!(kitty_args.contains(&"--vf=fps=30".to_string()));
+        assert!(kitty_args.iter().any(|a| a.starts_with("--input-ipc-server=")));
+        assert!(kitty_args.iter().any(|a| a.starts_with("--af=")));
+        assert!(!kitty_args.iter().any(|a| a.starts_with("--glsl-shaders=")));
+        assert!(!kitty_args.contains(&"--force-window=immediate".to_string()));
+        assert!(!kitty_args.contains(&"--fullscreen=yes".to_string()));
+
+        let mut tct_opts = base;
+        tct_opts.terminal_box = TerminalBoxVo::Tct {
+            cols: 100,
+            rows: 28,
+            fps: 20,
+        };
+        let tct_args = build_mpv_args(&tct_opts);
+        assert!(tct_args.contains(&"--vo=tct".to_string()));
+        assert!(tct_args.contains(&"--vo-tct-algo=half-blocks".to_string()));
+        assert!(tct_args.contains(&"--vo-tct-width=100".to_string()));
+        assert!(tct_args.contains(&"--vo-tct-height=28".to_string()));
+        assert!(tct_args.contains(&"--vf=fps=20".to_string()));
+        assert!(!tct_args.iter().any(|a| a.starts_with("--glsl-shaders=")));
     }
 }

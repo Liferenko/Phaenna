@@ -923,6 +923,137 @@ pub fn render_confirm_quit_modal(frame: &mut Frame, state: &AppState) {
     );
 }
 
+pub fn render_mode_picker_modal(frame: &mut Frame, state: &mut AppState) {
+    let theme = state.base_theme();
+    let area = active_modal_rect(frame.area(), ActiveOverlay::ModePicker)
+        .unwrap_or_else(|| centered_rect(72, 58, frame.area()));
+    frame.render_widget(Clear, area);
+
+    let outer = Block::default()
+        .title(Span::styled(
+            " ◈ WELCOME TO PHAENNA — CHOOSE YOUR EXPERIENCE ◈ ",
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.primary));
+    let inner = outer.inner(area);
+    frame.render_widget(outer, area);
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Min(10),
+            Constraint::Length(2),
+        ])
+        .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Pick how simple or detailed you want Phaenna to be. You can switch anytime in Settings [s].",
+            Style::default().fg(theme.text_dim),
+        )))
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true }),
+        rows[0],
+    );
+
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(48),
+            Constraint::Length(2),
+            Constraint::Percentage(48),
+        ])
+        .split(rows[1]);
+    let lite_rect = cols[0];
+    let pro_rect = cols[2];
+    state.mode_picker_hitboxes = [Some(lite_rect), Some(pro_rect)];
+
+    let emerald = Color::Rgb(52, 211, 153);
+    let lite_selected = state.mode_picker_lite;
+    let lite_border = if lite_selected { emerald } else { theme.border_idle };
+    let lite_blk = Block::default()
+        .title(Span::styled(
+            if lite_selected {
+                " ★ SPROUT MODE (Recommended) "
+            } else {
+                " SPROUT MODE (Recommended) "
+            },
+            Style::default()
+                .fg(if lite_selected { emerald } else { theme.text })
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(lite_border));
+    let lite_text = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            "Clean, minimal & jargon-free.",
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled("  • Extra room for your video grid", Style::default().fg(theme.text_dim))),
+        Line::from(Span::styled("  • Simple Eco / Balanced / Quality presets", Style::default().fg(theme.text_dim))),
+        Line::from(Span::styled("  • Easy resolution, subtitles & EQ presets", Style::default().fg(theme.text_dim))),
+        Line::from(Span::styled("  • Full YouTube Music & Downloads included", Style::default().fg(theme.text_dim))),
+    ];
+    frame.render_widget(
+        Paragraph::new(lite_text).block(lite_blk).wrap(Wrap { trim: false }),
+        lite_rect,
+    );
+
+    let pro_selected = !state.mode_picker_lite;
+    let pro_border = if pro_selected { theme.primary } else { theme.border_idle };
+    let pro_blk = Block::default()
+        .title(Span::styled(
+            if pro_selected { " ★ SAVAGE MODE " } else { " SAVAGE MODE " },
+            Style::default()
+                .fg(if pro_selected { theme.primary } else { theme.text })
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pro_border));
+    let pro_text = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            "Every studio dial & power control.",
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled("  • Featured Spotlight with Ambilight", Style::default().fg(theme.text_dim))),
+        Line::from(Span::styled("  • Full 6-page Playback Studio", Style::default().fg(theme.text_dim))),
+        Line::from(Span::styled("  • Shaders, codec, network & live telemetry", Style::default().fg(theme.text_dim))),
+        Line::from(Span::styled("  • Full YouTube Music & Downloads included", Style::default().fg(theme.text_dim))),
+    ];
+    frame.render_widget(
+        Paragraph::new(pro_text).block(pro_blk).wrap(Wrap { trim: false }),
+        pro_rect,
+    );
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("[Left / Right] ", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
+            Span::styled("Choose   ·   ", Style::default().fg(theme.text_dim)),
+            Span::styled("[Enter] ", Style::default().fg(emerald).add_modifier(Modifier::BOLD)),
+            Span::styled("Continue   ·   ", Style::default().fg(theme.text_dim)),
+            Span::styled("[1] ", Style::default().fg(emerald).add_modifier(Modifier::BOLD)),
+            Span::styled("Sprout   ", Style::default().fg(theme.text_dim)),
+            Span::styled("[2] ", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
+            Span::styled("Savage", Style::default().fg(theme.text_dim)),
+        ]))
+        .alignment(Alignment::Center),
+        rows[2],
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

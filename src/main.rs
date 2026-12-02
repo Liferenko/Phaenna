@@ -100,7 +100,8 @@ use crate::ui::components::cover::{is_yt_grey_placeholder, prepare_16_9_thumbnai
 use crate::ui::help::confirm_quit_button_rects;
 use crate::ui::home::{
     compute_grid_metrics_for_size, continue_watching_row_at, effective_grid_area, footer_action_at,
-    grid_card_index_at_for_size, home_layout, shorts_source_at, top_bar_shelf_at, HomeFooterAction,
+    grid_card_index_at_for_size, home_layout_for_mode, shorts_source_at, top_bar_shelf_at,
+    HomeFooterAction,
 };
 use crate::ui::settings::{filtered_hub_items, HubActionId};
 use clap::{Parser, Subcommand};
@@ -377,9 +378,16 @@ async fn main() -> anyhow::Result<()> {
     }
     trigger_swr_feed_refreshes(&mut state, &pool, &tx, &client, false);
 
-    // 5b. Show one-time plain-English "What's New & Fixed" welcome popup after upgrades
+    // 5b. Show one-time plain-English "What's New & Fixed" welcome popup after upgrades,
+    // and always show the Sprout / Savage mode selector on every launch (immediately if no
+    // update welcome is showing, or automatically right after closing the update welcome popup).
     if let Some((ver_label, notes)) = services::updater::check_or_take_post_update_welcome() {
+        state.mode_picker_pending = true;
         state.open_post_update_welcome(ver_label, notes);
+    } else {
+        state.mode_picker_pending = false;
+        state.mode_picker_lite = state.config.ui_mode.is_lite() || !state.config.ui_mode_chosen;
+        state.overlay = ActiveOverlay::ModePicker;
     }
 
     // 6. Optional non-blocking GitHub Releases check (supports SemVer & rolling main@sha)
@@ -442,7 +450,10 @@ async fn main() -> anyhow::Result<()> {
                 let grid_size = state.config.grid_card_size;
                 let card_inner_w = crossterm::terminal::size()
                     .map(|(w, h)| {
-                        let [_, _, grid, _] = home_layout(ratatui::layout::Rect::new(0, 0, w, h));
+                        let [_, _, grid, _] = home_layout_for_mode(
+                            ratatui::layout::Rect::new(0, 0, w, h),
+                            state.is_lite_mode(),
+                        );
                         let m = compute_grid_metrics_for_size(grid, grid_size);
                         m.base_card_width.saturating_sub(2) as usize
                     })
@@ -3536,7 +3547,7 @@ fn open_detail_for_video(
     state.queue_thumb_if_needed(&vid_id, &video.best_thumbnail_url());
     state.detail_video = Some(video);
     state.detail_view_mode = DetailViewMode::Overview;
-    state.detail_focus_pane = 0;
+    state.detail_focus_pane = if state.is_lite_mode() { 2 } else { 0 };
     state.detail_chapter_cursor = 0;
     state.detail_related_cursor = 0;
     state.detail_scroll = 0;
@@ -6362,6 +6373,26 @@ async fn handle_music_key_event(
             )
             .await;
         }
+        KeyCode::Char('D') => {
+            let tr_opt = state
+                .music
+                .preview_item
+                .as_ref()
+                .and_then(|p| p.to_track())
+                .or_else(|| {
+                    state
+                        .music
+                        .selectable_items()
+                        .get(state.music.cursor)
+                        .and_then(|it| it.to_track())
+                })
+                .or_else(|| state.music.current_track().cloned());
+            if let Some(tr) = tr_opt {
+                open_music_download_modal(&tr, state);
+            } else {
+                state.show_toast("Select a song first, then press [D] to download.");
+            }
+        }
         _ => {}
     }
     false
@@ -7050,9 +7081,41 @@ fn translate_focused_thread(
     ));
 }
 
-fn spawn_offline_download(video: &VideoItem, state: &mut AppState, pool: &SqlitePool, tx: &mpsc::Sender<AppMessage>) {
+fn open_music_download_modal(track: &crate::api::ytmusic::YtmTrack, state: &mut AppState) {
+    state.download_modal.step = crate::state::DownloadModalStep::Configure;
+    state.download_modal.kind = crate::state::DownloadMediaKind::Music;
+    state.download_modal.video_id = track.video_id.clone();
+    state.download_modal.title = track.title.clone();
+    state.download_modal.channel_name = if track.artist.trim().is_empty() {
+        "YouTube Music".to_string()
+    } else {
+        track.artist.clone()
+    };
+    state.download_modal.cursor = 0;
+    state.overlay = ActiveOverlay::Download;
+    state.kitty_flush_needed = true;
+}
+
+fn spawn_offline_download(video: &VideoItem, state: &mut AppState, _pool: &SqlitePool, _tx: &mpsc::Sender<AppMessage>) {
+    state.download_modal.step = crate::state::DownloadModalStep::Configure;
+    state.download_modal.kind = crate::state::DownloadMediaKind::Video;
+    state.download_modal.video_id = video.id.clone();
+    state.download_modal.title = video.title.clone();
+    state.download_modal.channel_name = video.display_uploader().to_string();
+    state.download_modal.video_quality_idx = state.play_quality_idx.min(Quality::ALL.len() - 1);
+    state.download_modal.cursor = 0;
+    state.overlay = ActiveOverlay::Download;
+    state.kitty_flush_needed = true;
+}
+
+fn launch_configured_download(state: &mut AppState, pool: &SqlitePool, tx: &mpsc::Sender<AppMessage>) {
+    let dm = state.download_modal.clone();
+    if dm.video_id.is_empty() {
+        return;
+    }
+    let is_music = dm.kind == crate::state::DownloadMediaKind::Music;
     let quality = Quality::ALL
-        .get(state.play_quality_idx)
+        .get(dm.video_quality_idx)
         .copied()
         .unwrap_or(state.config.quality);
     let eff_master = state.config.effective_mastering();
@@ -7069,21 +7132,38 @@ fn spawn_offline_download(video: &VideoItem, state: &mut AppState, pool: &Sqlite
     } else {
         None
     };
+    let container_ext = if is_music {
+        dm.music_format.ext().to_string()
+    } else {
+        dm.video_format.ext().to_string()
+    };
+    let audio_bitrate = if is_music {
+        Some(dm.music_bitrate.yt_dlp_quality().to_string())
+    } else {
+        None
+    };
     state.active_download = Some(DownloadJobState {
-        video_id: video.id.clone(),
-        title: video.title.clone(),
+        video_id: dm.video_id.clone(),
+        title: dm.title.clone(),
         percent: 0.0,
         speed: String::new(),
         done_path: None,
         error: None,
     });
+    state.download_modal.step = crate::state::DownloadModalStep::Progress;
     state.overlay = ActiveOverlay::Download;
     spawn_download_task(
         DownloadTask {
-            video_id: video.id.clone(),
-            title: video.title.clone(),
-            channel_name: video.display_uploader().to_string(),
+            video_id: dm.video_id,
+            title: dm.title,
+            channel_name: dm.channel_name,
             quality_format,
+            is_music,
+            container_ext,
+            audio_bitrate,
+            embed_subtitles: dm.embed_subtitles,
+            embed_chapters: dm.embed_chapters,
+            embed_metadata: dm.embed_metadata,
             cookies_path: state.config.cookies_path().ok(),
             force_ipv4: state.config.force_ipv4,
             concurrent_fragments,
@@ -7094,6 +7174,122 @@ fn spawn_offline_download(video: &VideoItem, state: &mut AppState, pool: &Sqlite
     );
 }
 
+async fn apply_settings_dropdown_pick(
+    action: HubActionId,
+    pick_idx: usize,
+    state: &mut AppState,
+) {
+    use crate::config::{
+        GridCardSize, NetworkMode, PerformanceMode, Quality, SponsorBlockMode, UiMode,
+        VideoShaderMode,
+    };
+    state.settings_dropdown = None;
+    match action {
+        HubActionId::UiModeSwitch => {
+            state.config.ui_mode = if pick_idx == 0 { UiMode::Lite } else { UiMode::Pro };
+            state.config.ui_mode_chosen = true;
+            state.settings_cursor = 0;
+            let _ = state.config.save();
+            state.show_toast(format!("Interface Mode: {}", state.config.ui_mode.label()));
+        }
+        HubActionId::PerformanceMode => {
+            let modes = [
+                PerformanceMode::Efficient,
+                PerformanceMode::Balanced,
+                PerformanceMode::Quality,
+                PerformanceMode::Manual,
+            ];
+            if let Some(&m) = modes.get(pick_idx) {
+                apply_performance_mode(state, m);
+            }
+        }
+        HubActionId::QualityPreset => {
+            if let Some(&q) = Quality::ALL.get(pick_idx) {
+                state.config.quality = q;
+                state.play_quality_idx = pick_idx;
+                let _ = state.config.save();
+                state.show_toast(format!("Default Resolution: {}", q.label()));
+            }
+        }
+        HubActionId::SponsorBlockMode => {
+            let modes = [
+                SponsorBlockMode::AutoSkipAll,
+                SponsorBlockMode::SponsorOnly,
+                SponsorBlockMode::ShowChaptersOnly,
+                SponsorBlockMode::Custom,
+                SponsorBlockMode::Off,
+            ];
+            if let Some(&m) = modes.get(pick_idx) {
+                state.config.sponsorblock_mode = m;
+                let _ = state.config.save();
+                sync_live_sponsorblock_segments(state);
+                state.show_toast(format!("SponsorBlock: {}", m.label()));
+            }
+        }
+        HubActionId::ThemePalette => {
+            let len = ui::theme::THEMES.len();
+            if len > 0 {
+                state.config.theme_index = pick_idx % len;
+                let _ = state.config.save();
+                state.show_toast(format!("Theme: {}", state.base_theme().name));
+            }
+        }
+        HubActionId::GridCardSize => {
+            let sizes = [GridCardSize::CinemaLarge, GridCardSize::AdaptiveLarge];
+            if let Some(&sz) = sizes.get(pick_idx) {
+                state.config.grid_card_size = sz;
+                let _ = state.config.save();
+                state.show_toast(format!("Video Grid Size: {}", sz.label()));
+            }
+        }
+        HubActionId::AutoUpdateMode => {
+            match pick_idx {
+                0 => {
+                    state.config.update.check_on_startup = false;
+                    state.config.update.auto_install = false;
+                    state.show_toast("Automatic Updates: Off");
+                }
+                1 => {
+                    state.config.update.check_on_startup = true;
+                    state.config.update.auto_install = false;
+                    state.show_toast("Automatic Updates: Notify Me");
+                }
+                _ => {
+                    state.config.update.check_on_startup = true;
+                    state.config.update.auto_install = true;
+                    state.show_toast("Automatic Updates: Auto-Install");
+                }
+            }
+            let _ = state.config.save();
+        }
+        HubActionId::NetworkMode => {
+            let modes = [
+                NetworkMode::Normal,
+                NetworkMode::CongestedWifi,
+                NetworkMode::UltraSaver,
+            ];
+            if let Some(&m) = modes.get(pick_idx) {
+                state.config.network_mode = m;
+                let _ = state.config.save();
+                state.show_toast(format!("Network Mode: {}", m.label()));
+            }
+        }
+        HubActionId::VideoShaders => {
+            let modes = [
+                VideoShaderMode::Reference4K,
+                VideoShaderMode::NeuralCinema,
+                VideoShaderMode::Anime4K,
+                VideoShaderMode::Balanced,
+                VideoShaderMode::Off,
+            ];
+            if let Some(&m) = modes.get(pick_idx) {
+                apply_shader_mode(state, m);
+            }
+        }
+        _ => {}
+    }
+}
+
 async fn execute_hub_action(
     id: HubActionId,
     state: &mut AppState,
@@ -7102,6 +7298,16 @@ async fn execute_hub_action(
     client: &reqwest::Client,
 ) {
     match id {
+        HubActionId::UiModeSwitch => {
+            state.config.ui_mode = state.config.ui_mode.toggle();
+            state.config.ui_mode_chosen = true;
+            state.settings_cursor = 0;
+            let _ = state.config.save();
+            state.show_toast(format!(
+                "Interface Mode: {} (switch anytime in Settings)",
+                state.config.ui_mode.label()
+            ));
+        }
         HubActionId::QualityPreset => {
             state.config.quality = state.config.quality.next();
             state.play_quality_idx = Quality::ALL
@@ -7711,18 +7917,29 @@ fn apply_manual_toggle(state: &mut AppState, toggle: ManualToggle) {
     }
 
     let m = &mut state.config.manual_mastering;
+    // Keep overkill / low-benefit internals locked to their optimal cool defaults.
+    m.hdr_compute_peak = false;
+    m.gpu_scaler = crate::config::GpuScalerMode::Spline36;
+    m.hwdec = crate::config::HwdecMode::AutoZeroCopy;
+    m.codec_priority = crate::config::CodecPriority::AutoSilicon;
     let desc = match toggle {
         ManualToggle::SuperRes => {
-            m.super_res = m.super_res.next();
-            format!("5K 2x Upscale: {}", m.super_res.label())
+            m.super_res = match m.super_res {
+                crate::config::SuperResMode::Off => crate::config::SuperResMode::Auto1080p,
+                _ => crate::config::SuperResMode::Off,
+            };
+            format!("1080p Upscaling: {}", m.super_res.label())
         }
         ManualToggle::GovernorMode => {
             m.governor_mode = m.governor_mode.next();
-            format!("Dynamic Governor: {}", m.governor_mode.label())
+            format!("Auto Cool Guard: {}", m.governor_mode.label())
         }
         ManualToggle::OrganicGrain => {
-            m.organic_grain = m.organic_grain.next();
-            format!("Organic Micro-Grain: {}", m.organic_grain.label())
+            m.organic_grain = match m.organic_grain {
+                crate::config::OrganicGrainTier::Off => crate::config::OrganicGrainTier::Subtle,
+                _ => crate::config::OrganicGrainTier::Off,
+            };
+            format!("Film Texture: {}", m.organic_grain.label())
         }
         ManualToggle::CodecPriority => {
             m.codec_priority = m.codec_priority.next();
@@ -7741,23 +7958,35 @@ fn apply_manual_toggle(state: &mut AppState, toggle: ManualToggle) {
         }
         ManualToggle::ToneMap => {
             m.tone_map = m.tone_map.next();
-            format!("HDR Tone Map: {}", m.tone_map.label())
+            format!("HDR Tone Mapping: {}", m.tone_map.label())
         }
         ManualToggle::GlslStage => {
             m.glsl_stage = m.glsl_stage.next();
-            format!("4:4:4 & Deblock: {}", m.glsl_stage.label())
+            m.deband = match m.glsl_stage {
+                crate::config::GlslStageMode::Off | crate::config::GlslStageMode::LightCas => {
+                    crate::config::DebandTier::Off
+                }
+                crate::config::GlslStageMode::Guided444
+                | crate::config::GlslStageMode::FullMastering => {
+                    crate::config::DebandTier::OnePassCool
+                }
+            };
+            format!("Color & Banding: {}", m.glsl_stage.label())
         }
         ManualToggle::Deband => {
-            m.deband = m.deband.next();
-            format!("Deband Filter: {}", m.deband.label())
+            m.deband = match m.deband {
+                crate::config::DebandTier::Off => crate::config::DebandTier::OnePassCool,
+                _ => crate::config::DebandTier::Off,
+            };
+            format!("Anti-Banding: {}", m.deband.label())
         }
         ManualToggle::GpuScaler => {
-            m.gpu_scaler = m.gpu_scaler.next();
-            format!("GPU Scaler: {}", m.gpu_scaler.label())
+            m.gpu_scaler = crate::config::GpuScalerMode::Spline36;
+            "Scaler: Spline36 (Optimal)".to_string()
         }
         ManualToggle::DemuxerCache => {
             m.demuxer_cache = m.demuxer_cache.next();
-            format!("Demuxer Cache: {}", m.demuxer_cache.label())
+            format!("Video Buffer: {}", m.demuxer_cache.label())
         }
         ManualToggle::Motion => unreachable!(),
     };
@@ -8169,6 +8398,8 @@ fn apply_content_profile(state: &mut AppState, profile: ContentProfile) {
         CodecPriority, DebandTier, DemuxerCachePreset, DynamicGovernorMode, GlslStageMode,
         GpuScalerMode, HwdecMode, OrganicGrainTier, SuperResMode, ToneMapMode,
     };
+    state.studio.profile_dropdown_open = false;
+    state.studio.active_profile = Some(profile);
     match profile {
         ContentProfile::Cinema24p => {
             state.config.performance_mode = PerformanceMode::Quality;
@@ -8176,9 +8407,22 @@ fn apply_content_profile(state: &mut AppState, profile: ContentProfile) {
             state.config.motion_mode = MotionMode::Cadence;
         }
         ContentProfile::Sports60p => {
-            state.config.performance_mode = PerformanceMode::Balanced;
+            state.config.performance_mode = PerformanceMode::Manual;
             state.config.shader_mode = VideoShaderMode::Balanced;
             state.config.motion_mode = MotionMode::Smooth120Hz;
+            state.config.manual_mastering = ManualMasteringConfig {
+                super_res: SuperResMode::Off,
+                codec_priority: CodecPriority::AutoSilicon,
+                hwdec: HwdecMode::AutoZeroCopy,
+                hdr_compute_peak: false,
+                tone_map: ToneMapMode::Spline,
+                glsl_stage: GlslStageMode::Guided444,
+                deband: DebandTier::Off,
+                gpu_scaler: GpuScalerMode::Spline36,
+                demuxer_cache: DemuxerCachePreset::Medium160M,
+                organic_grain: OrganicGrainTier::Off,
+                governor_mode: DynamicGovernorMode::Auto,
+            };
         }
         ContentProfile::Anime2x => {
             state.config.performance_mode = PerformanceMode::Manual;
@@ -8192,9 +8436,9 @@ fn apply_content_profile(state: &mut AppState, profile: ContentProfile) {
                 tone_map: ToneMapMode::Spline,
                 glsl_stage: GlslStageMode::FullMastering,
                 deband: DebandTier::OnePassCool,
-                gpu_scaler: GpuScalerMode::EwaLanczos,
+                gpu_scaler: GpuScalerMode::Spline36,
                 demuxer_cache: DemuxerCachePreset::Medium160M,
-                organic_grain: OrganicGrainTier::Subtle,
+                organic_grain: OrganicGrainTier::Off,
                 governor_mode: DynamicGovernorMode::Auto,
             };
         }
@@ -8214,6 +8458,47 @@ fn apply_content_profile(state: &mut AppState, profile: ContentProfile) {
                 demuxer_cache: DemuxerCachePreset::Medium160M,
                 organic_grain: OrganicGrainTier::Off,
                 governor_mode: DynamicGovernorMode::CoolGuard,
+            };
+        }
+        ContentProfile::GamingFast => {
+            state.config.performance_mode = PerformanceMode::Manual;
+            state.config.shader_mode = VideoShaderMode::Reference4K;
+            state.config.motion_mode = MotionMode::Off;
+            state.config.manual_mastering = ManualMasteringConfig {
+                super_res: SuperResMode::Off,
+                codec_priority: CodecPriority::AutoSilicon,
+                hwdec: HwdecMode::AutoZeroCopy,
+                hdr_compute_peak: false,
+                tone_map: ToneMapMode::Spline,
+                glsl_stage: GlslStageMode::Guided444,
+                deband: DebandTier::Off,
+                gpu_scaler: GpuScalerMode::Spline36,
+                demuxer_cache: DemuxerCachePreset::Medium160M,
+                organic_grain: OrganicGrainTier::Off,
+                governor_mode: DynamicGovernorMode::Auto,
+            };
+        }
+        ContentProfile::PodcastChill => {
+            state.config.performance_mode = PerformanceMode::Efficient;
+            state.config.shader_mode = VideoShaderMode::Off;
+            state.config.motion_mode = MotionMode::Off;
+        }
+        ContentProfile::HdrShowcase => {
+            state.config.performance_mode = PerformanceMode::Manual;
+            state.config.shader_mode = VideoShaderMode::Reference4K;
+            state.config.motion_mode = MotionMode::Cadence;
+            state.config.manual_mastering = ManualMasteringConfig {
+                super_res: SuperResMode::Auto1080p,
+                codec_priority: CodecPriority::AutoSilicon,
+                hwdec: HwdecMode::AutoZeroCopy,
+                hdr_compute_peak: false,
+                tone_map: ToneMapMode::Bt2446a,
+                glsl_stage: GlslStageMode::FullMastering,
+                deband: DebandTier::OnePassCool,
+                gpu_scaler: GpuScalerMode::Spline36,
+                demuxer_cache: DemuxerCachePreset::Medium160M,
+                organic_grain: OrganicGrainTier::Subtle,
+                governor_mode: DynamicGovernorMode::Auto,
             };
         }
         ContentProfile::CoolBattery => {
@@ -8263,7 +8548,7 @@ async fn apply_play_options_hit(
         }
         PlayOptionsHit::FocusSection(sec) => {
             state.studio.page = match sec {
-                0 => StudioPage::StreamNet,
+                0 => StudioPage::MasteringGpu,
                 1 => StudioPage::AudioSync,
                 2 => StudioPage::CaptionsSkip,
                 3 | 4 => StudioPage::MasteringGpu,
@@ -8367,6 +8652,7 @@ async fn apply_play_options_hit(
             apply_audio_filter_chain(state);
         }
         PlayOptionsHit::SelectAudioEq(eq) => {
+            state.studio.eq_dropdown_open = false;
             state.config.audio_eq_preset = eq;
             state.live_playback.audio_eq_bypass = false;
             let _ = state.config.save();
@@ -8567,6 +8853,32 @@ async fn apply_play_options_hit(
         PlayOptionsHit::CloseSubLangDropdown => {
             state.studio.sub_lang_dropdown_open = false;
             state.studio.sub_lang_query.clear();
+        }
+        PlayOptionsHit::ToggleEqDropdown => {
+            state.studio.eq_dropdown_open = !state.studio.eq_dropdown_open;
+            if state.studio.eq_dropdown_open {
+                state.studio.sub_lang_dropdown_open = false;
+                state.studio.eq_dropdown_cursor = crate::config::AudioEqPreset::PRESETS_12
+                    .iter()
+                    .position(|&p| p == state.config.audio_eq_preset)
+                    .unwrap_or(0);
+            }
+        }
+        PlayOptionsHit::CloseEqDropdown => {
+            state.studio.eq_dropdown_open = false;
+        }
+        PlayOptionsHit::ToggleProfileDropdown => {
+            state.studio.profile_dropdown_open = !state.studio.profile_dropdown_open;
+            if state.studio.profile_dropdown_open {
+                state.studio.profile_dropdown_cursor = state
+                    .studio
+                    .active_profile
+                    .and_then(|p| ContentProfile::ALL.iter().position(|&x| x == p))
+                    .unwrap_or(0);
+            }
+        }
+        PlayOptionsHit::CloseProfileDropdown => {
+            state.studio.profile_dropdown_open = false;
         }
         PlayOptionsHit::PickSubLang(code) => {
             state.studio.sub_lang_dropdown_open = false;
@@ -10319,11 +10631,54 @@ async fn handle_mouse_event(
                     && mouse.row >= r.y
                     && mouse.row < r.y + r.height
             };
+            if matches!(mouse.kind, MouseEventKind::Moved) {
+                if state.studio.profile_dropdown_open {
+                    if let Some((_, PlayOptionsHit::ApplyContentProfile(prof))) = state
+                        .live_playback
+                        .play_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, h)| {
+                            in_rect(*r) && matches!(h, PlayOptionsHit::ApplyContentProfile(_))
+                        })
+                    {
+                        if let Some(idx) =
+                            ContentProfile::ALL.iter().position(|p| p == prof)
+                        {
+                            if state.studio.profile_dropdown_cursor != idx {
+                                state.studio.profile_dropdown_cursor = idx;
+                                return true;
+                            }
+                        }
+                    }
+                } else if state.studio.eq_dropdown_open {
+                    if let Some((_, PlayOptionsHit::SelectAudioEq(eq))) = state
+                        .live_playback
+                        .play_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, h)| {
+                            in_rect(*r) && matches!(h, PlayOptionsHit::SelectAudioEq(_))
+                        })
+                    {
+                        let mut all_eq: Vec<AudioEqPreset> = AudioEqPreset::PRESETS_12.to_vec();
+                        all_eq.push(AudioEqPreset::Custom);
+                        if let Some(idx) = all_eq.iter().position(|p| p == eq) {
+                            if state.studio.eq_dropdown_cursor != idx {
+                                state.studio.eq_dropdown_cursor = idx;
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
                 if let Some((rect, hit)) = state
                     .live_playback
                     .play_hitboxes
                     .iter()
+                    .rev()
                     .find(|(r, h)| {
                         in_rect(*r)
                             && !matches!(
@@ -10336,6 +10691,7 @@ async fn handle_mouse_event(
                             .live_playback
                             .play_hitboxes
                             .iter()
+                            .rev()
                             .find(|(r, _)| in_rect(*r))
                     })
                     .cloned()
@@ -10381,6 +10737,26 @@ async fn handle_mouse_event(
                 } else {
                     -1
                 };
+                if state.studio.profile_dropdown_open {
+                    let len = ContentProfile::ALL.len();
+                    if len > 0 {
+                        state.studio.profile_dropdown_cursor = if delta > 0 {
+                            (state.studio.profile_dropdown_cursor + 1).min(len - 1)
+                        } else {
+                            state.studio.profile_dropdown_cursor.saturating_sub(1)
+                        };
+                    }
+                    return true;
+                }
+                if state.studio.eq_dropdown_open {
+                    let len = AudioEqPreset::PRESETS_12.len() + 1;
+                    state.studio.eq_dropdown_cursor = if delta > 0 {
+                        (state.studio.eq_dropdown_cursor + 1).min(len - 1)
+                    } else {
+                        state.studio.eq_dropdown_cursor.saturating_sub(1)
+                    };
+                    return true;
+                }
                 if state.studio.page == StudioPage::CaptionsSkip
                     && state.studio.sub_lang_dropdown_open
                 {
@@ -10834,6 +11210,260 @@ async fn handle_mouse_event(
             }
             return false;
         }
+        if state.overlay == ActiveOverlay::Calendar {
+            let in_rect = |r: ratatui::layout::Rect| -> bool {
+                r.width > 0
+                    && r.height > 0
+                    && mouse.column >= r.x
+                    && mouse.column < r.x + r.width
+                    && mouse.row >= r.y
+                    && mouse.row < r.y + r.height
+            };
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    state.calendar_item_cursor = state.calendar_item_cursor.saturating_sub(1);
+                    return true;
+                }
+                MouseEventKind::ScrollDown => {
+                    state.calendar_item_cursor = state.calendar_item_cursor.saturating_add(1);
+                    return true;
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    // Right-click a list row or Live Preview -> open Video Context Menu
+                    if let Some((_, hit)) = state
+                        .calendar_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| in_rect(*r))
+                        .cloned()
+                    {
+                        let target_vid = match hit {
+                            crate::state::CalendarHit::SelectRow(idx, v) => {
+                                state.calendar_item_cursor = idx;
+                                Some(v)
+                            }
+                            crate::state::CalendarHit::PlayVideo(v)
+                            | crate::state::CalendarHit::OpenDetail(v)
+                            | crate::state::CalendarHit::ToggleQueue(v)
+                            | crate::state::CalendarHit::ToggleWatchLater(v)
+                            | crate::state::CalendarHit::DownloadVideo(v) => Some(v),
+                            _ => None,
+                        };
+                        if let Some(vid) = target_vid {
+                            state.open_video_context_menu(vid, mouse.column, mouse.row);
+                            return true;
+                        }
+                    }
+                    if let Some(vid) = state.calendar_preview_video.clone() {
+                        if let Some(modal) =
+                            crate::state::active_modal_rect(frame_area, ActiveOverlay::Calendar)
+                        {
+                            if in_rect(modal) {
+                                state.open_video_context_menu(vid, mouse.column, mouse.row);
+                                return true;
+                            }
+                        }
+                    }
+                    state.overlay = ActiveOverlay::None;
+                    return true;
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((_, hit)) = state
+                        .calendar_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| in_rect(*r))
+                        .cloned()
+                    {
+                        match hit {
+                            crate::state::CalendarHit::PrevWeek => {
+                                state.calendar_bounds = compute_week_bounds(
+                                    now_unix(),
+                                    state.calendar_tz_offset,
+                                    state.calendar_bounds.week_offset - 1,
+                                );
+                                state.calendar_item_cursor = 0;
+                                state.calendar_last_click = None;
+                            }
+                            crate::state::CalendarHit::NextWeek => {
+                                state.calendar_bounds = compute_week_bounds(
+                                    now_unix(),
+                                    state.calendar_tz_offset,
+                                    state.calendar_bounds.week_offset + 1,
+                                );
+                                state.calendar_item_cursor = 0;
+                                state.calendar_last_click = None;
+                            }
+                            crate::state::CalendarHit::SelectDay(day_idx) => {
+                                state.calendar_day_cursor = day_idx % 7;
+                                state.calendar_item_cursor = 0;
+                                state.calendar_last_click = None;
+                            }
+                            crate::state::CalendarHit::CycleFilter => {
+                                state.calendar_filter = state.calendar_filter.next();
+                                state.calendar_item_cursor = 0;
+                                state.calendar_last_click = None;
+                            }
+                            crate::state::CalendarHit::SelectRow(idx, vid) => {
+                                let is_double = state.calendar_last_click.is_some_and(|(prev, ts)| {
+                                    prev == idx && ts.elapsed() <= Duration::from_millis(450)
+                                });
+                                state.calendar_item_cursor = idx;
+                                if is_double {
+                                    state.calendar_last_click = None;
+                                    state.overlay = ActiveOverlay::None;
+                                    start_nonblocking_playback(&vid, None, state, pool, tx, client)
+                                        .await;
+                                } else {
+                                    state.calendar_last_click = Some((idx, Instant::now()));
+                                }
+                            }
+                            crate::state::CalendarHit::PlayVideo(vid) => {
+                                state.overlay = ActiveOverlay::None;
+                                start_nonblocking_playback(&vid, None, state, pool, tx, client)
+                                    .await;
+                            }
+                            crate::state::CalendarHit::OpenDetail(vid) => {
+                                open_detail_for_video(vid, state, pool, tx, client);
+                            }
+                            crate::state::CalendarHit::ToggleQueue(vid) => {
+                                pin_video_to_continue_watching(&vid, state, pool).await;
+                            }
+                            crate::state::CalendarHit::ToggleWatchLater(vid) => {
+                                toggle_watch_later(&vid, state, pool, client).await;
+                            }
+                            crate::state::CalendarHit::DownloadVideo(vid) => {
+                                spawn_offline_download(&vid, state, pool, tx);
+                            }
+                        }
+                        return true;
+                    }
+                    if let Some(modal) =
+                        crate::state::active_modal_rect(frame_area, ActiveOverlay::Calendar)
+                    {
+                        if !in_rect(modal) {
+                            state.overlay = ActiveOverlay::None;
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
+        if state.overlay == ActiveOverlay::ModePicker {
+            let in_rect = |r: ratatui::layout::Rect| -> bool {
+                r.width > 0
+                    && r.height > 0
+                    && mouse.column >= r.x
+                    && mouse.column < r.x + r.width
+                    && mouse.row >= r.y
+                    && mouse.row < r.y + r.height
+            };
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                if state.mode_picker_hitboxes[0].is_some_and(in_rect) {
+                    state.config.ui_mode = crate::config::UiMode::Lite;
+                    state.config.ui_mode_chosen = true;
+                    let _ = state.config.save();
+                    state.overlay = ActiveOverlay::None;
+                    state.show_toast("Sprout Mode enabled! Switch anytime in Settings [s].");
+                    return true;
+                }
+                if state.mode_picker_hitboxes[1].is_some_and(in_rect) {
+                    state.config.ui_mode = crate::config::UiMode::Pro;
+                    state.config.ui_mode_chosen = true;
+                    let _ = state.config.save();
+                    state.overlay = ActiveOverlay::None;
+                    state.show_toast("Savage Mode enabled! Switch anytime in Settings [s].");
+                    return true;
+                }
+            }
+            return false;
+        }
+        if state.overlay == ActiveOverlay::Settings {
+            let in_rect = |r: ratatui::layout::Rect| -> bool {
+                r.width > 0
+                    && r.height > 0
+                    && mouse.column >= r.x
+                    && mouse.column < r.x + r.width
+                    && mouse.row >= r.y
+                    && mouse.row < r.y + r.height
+            };
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    if let Some(ref mut dd) = state.settings_dropdown {
+                        dd.cursor = dd.cursor.saturating_sub(1);
+                    } else {
+                        state.settings_cursor = state.settings_cursor.saturating_sub(1);
+                    }
+                    return true;
+                }
+                MouseEventKind::ScrollDown => {
+                    if let Some(ref mut dd) = state.settings_dropdown {
+                        if !dd.options.is_empty() {
+                            dd.cursor = (dd.cursor + 1).min(dd.options.len() - 1);
+                        }
+                    } else {
+                        let len = filtered_hub_items(state).len();
+                        if len > 0 {
+                            state.settings_cursor = (state.settings_cursor + 1).min(len - 1);
+                        }
+                    }
+                    return true;
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    if state.settings_dropdown.is_some() {
+                        state.settings_dropdown = None;
+                    } else {
+                        state.overlay = ActiveOverlay::None;
+                    }
+                    return true;
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((_, hit)) = state
+                        .settings_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| in_rect(*r))
+                        .copied()
+                    {
+                        match hit {
+                            crate::state::SettingsHit::CloseDropdown => {
+                                state.settings_dropdown = None;
+                            }
+                            crate::state::SettingsHit::DropdownNoop => {}
+                            crate::state::SettingsHit::PickDropdown(idx) => {
+                                if let Some(dd) = state.settings_dropdown.clone() {
+                                    apply_settings_dropdown_pick(dd.action, idx, state).await;
+                                }
+                            }
+                            crate::state::SettingsHit::ClickRow(idx, action) => {
+                                state.settings_cursor = idx;
+                                if let Some(dd) =
+                                    ui::settings::dropdown_options_for_action(action, state)
+                                {
+                                    state.settings_dropdown = Some(dd);
+                                } else {
+                                    execute_hub_action(action, state, pool, tx, client).await;
+                                }
+                            }
+                        }
+                        return true;
+                    }
+                    if let Some(modal) =
+                        crate::state::active_modal_rect(frame_area, ActiveOverlay::Settings)
+                    {
+                        if !in_rect(modal) {
+                            state.settings_dropdown = None;
+                            state.overlay = ActiveOverlay::None;
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
         if state.overlay == ActiveOverlay::Update {
             let in_rect = |r: ratatui::layout::Rect| -> bool {
                 r.width > 0
@@ -10843,19 +11473,44 @@ async fn handle_mouse_event(
                     && mouse.row >= r.y
                     && mouse.row < r.y + r.height
             };
-            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right)) {
-                state.close_update_modal();
-                return true;
-            }
-            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-                if let Some(modal) =
-                    crate::state::active_modal_rect(frame_area, ActiveOverlay::Update)
-                {
-                    if !in_rect(modal) {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    state.update_modal_scroll = state.update_modal_scroll.saturating_sub(2);
+                    return true;
+                }
+                MouseEventKind::ScrollDown => {
+                    state.update_modal_scroll = state.update_modal_scroll.saturating_add(2);
+                    return true;
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    state.close_update_modal();
+                    return true;
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if state.update_modal_tab_hitboxes[0].is_some_and(in_rect) {
+                        state.update_modal_tab = 0;
+                        state.update_modal_scroll = 0;
+                        return true;
+                    }
+                    if state.update_modal_tab_hitboxes[1].is_some_and(in_rect) {
+                        state.update_modal_tab = 1;
+                        state.update_modal_scroll = 0;
+                        return true;
+                    }
+                    if state.update_modal_close_hitbox.is_some_and(in_rect) {
                         state.close_update_modal();
                         return true;
                     }
+                    if let Some(modal) =
+                        crate::state::active_modal_rect(frame_area, ActiveOverlay::Update)
+                    {
+                        if !in_rect(modal) {
+                            state.close_update_modal();
+                            return true;
+                        }
+                    }
                 }
+                _ => {}
             }
             return false;
         }
@@ -11183,7 +11838,8 @@ async fn handle_mouse_event(
         return false;
     }
 
-    let [top_area, _, grid_area, footer_area] = home_layout(frame_area);
+    let [top_area, _, grid_area, footer_area] =
+        home_layout_for_mode(frame_area, state.is_lite_mode());
     let active_cat = state.categories[state.active_category].0;
     let cw_deck = active_cat == Category::ContinueWatching && !state.continue_watching_grid_mode;
 
@@ -11945,7 +12601,11 @@ async fn handle_key_event(
                     }
                 }
                 KeyCode::Tab => {
-                    state.detail_focus_pane = (state.detail_focus_pane + 1) % 3;
+                    state.detail_focus_pane = if state.is_lite_mode() {
+                        if state.detail_focus_pane == 1 { 2 } else { 1 }
+                    } else {
+                        (state.detail_focus_pane + 1) % 3
+                    };
                     state.detail_view_mode = if state.detail_focus_pane == 1 {
                         DetailViewMode::Chapters
                     } else {
@@ -11953,7 +12613,11 @@ async fn handle_key_event(
                     };
                 }
                 KeyCode::BackTab => {
-                    state.detail_focus_pane = (state.detail_focus_pane + 2) % 3;
+                    state.detail_focus_pane = if state.is_lite_mode() {
+                        if state.detail_focus_pane == 1 { 2 } else { 1 }
+                    } else {
+                        (state.detail_focus_pane + 2) % 3
+                    };
                     state.detail_view_mode = if state.detail_focus_pane == 1 {
                         DetailViewMode::Chapters
                     } else {
@@ -12186,7 +12850,10 @@ async fn handle_key_event(
     let grid_size = state.config.grid_card_size;
     let (cols, visible_rows) = crossterm::terminal::size()
         .map(|(w, h)| {
-            let [_, _, grid_area, _] = home_layout(ratatui::layout::Rect::new(0, 0, w, h));
+            let [_, _, grid_area, _] = home_layout_for_mode(
+                ratatui::layout::Rect::new(0, 0, w, h),
+                state.is_lite_mode(),
+            );
             let card_grid = effective_grid_area(grid_area, active_cat);
             let m = compute_grid_metrics_for_size(card_grid, grid_size);
             (m.cols, m.visible_rows)
@@ -12547,7 +13214,8 @@ async fn handle_overlay_key(
             _ => {}
         },
         ActiveOverlay::PlayOptions => {
-            if state.studio.page == StudioPage::CaptionsSkip && state.studio.sub_lang_dropdown_open
+            if (state.studio.page == StudioPage::CaptionsSkip || state.is_lite_mode())
+                && state.studio.sub_lang_dropdown_open
             {
                 let opts = crate::api::subtitles::filter_subtitle_languages(
                     &state.studio.sub_lang_query,
@@ -12595,9 +13263,222 @@ async fn handle_overlay_key(
                 }
                 return;
             }
+            if state.is_lite_mode() {
+                let dummy = ratatui::layout::Rect::default();
+                if state.studio.eq_dropdown_open {
+                    let presets = crate::config::AudioEqPreset::PRESETS_12;
+                    match code {
+                        KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('E') => {
+                            state.studio.eq_dropdown_open = false;
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            state.studio.eq_dropdown_cursor =
+                                state.studio.eq_dropdown_cursor.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            state.studio.eq_dropdown_cursor =
+                                (state.studio.eq_dropdown_cursor + 1).min(presets.len() - 1);
+                        }
+                        KeyCode::Enter | KeyCode::Char(' ') => {
+                            let picked = presets[state
+                                .studio
+                                .eq_dropdown_cursor
+                                .min(presets.len() - 1)];
+                            apply_play_options_hit(
+                                PlayOptionsHit::SelectAudioEq(picked),
+                                0,
+                                dummy,
+                                state,
+                                pool,
+                                tx,
+                                client,
+                            )
+                            .await;
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                match code {
+                    KeyCode::Esc | KeyCode::Char('p') => {
+                        state.studio.sub_lang_dropdown_open = false;
+                        state.studio.eq_dropdown_open = false;
+                        state.overlay = ActiveOverlay::None;
+                    }
+                    KeyCode::Char('e') | KeyCode::Char('E') => {
+                        apply_play_options_hit(
+                            PlayOptionsHit::ToggleEqDropdown,
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    KeyCode::Char('1') => {
+                        apply_play_options_hit(
+                            PlayOptionsHit::SetPerformanceMode(PerformanceMode::Efficient),
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    KeyCode::Char('2') => {
+                        apply_play_options_hit(
+                            PlayOptionsHit::SetPerformanceMode(PerformanceMode::Balanced),
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    KeyCode::Char('3') => {
+                        apply_play_options_hit(
+                            PlayOptionsHit::SetPerformanceMode(PerformanceMode::Quality),
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    KeyCode::Left => {
+                        let next_idx = if state.play_quality_idx == 0 {
+                            Quality::ALL.len() - 1
+                        } else {
+                            state.play_quality_idx - 1
+                        };
+                        apply_play_options_hit(
+                            PlayOptionsHit::SelectQuality(next_idx),
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    KeyCode::Right => {
+                        let next_idx = (state.play_quality_idx + 1) % Quality::ALL.len();
+                        apply_play_options_hit(
+                            PlayOptionsHit::SelectQuality(next_idx),
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    KeyCode::Char('c') | KeyCode::Char('C') => {
+                        apply_play_options_hit(
+                            PlayOptionsHit::ToggleSubtitles,
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    KeyCode::Char('/') | KeyCode::Char('l') => {
+                        state.studio.sub_lang_dropdown_open = true;
+                        state.studio.sub_lang_query.clear();
+                        state.studio.sub_lang_cursor = 0;
+                        state.studio.sub_lang_scroll = 0;
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') => {
+                        apply_play_options_hit(
+                            PlayOptionsHit::ToggleLoudnorm,
+                            0,
+                            dummy,
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if state.studio.page == StudioPage::AudioSync && state.studio.eq_dropdown_open {
+                let mut presets: Vec<AudioEqPreset> = AudioEqPreset::PRESETS_12.to_vec();
+                presets.push(AudioEqPreset::Custom);
+                match code {
+                    KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('E') => {
+                        state.studio.eq_dropdown_open = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.studio.eq_dropdown_cursor =
+                            state.studio.eq_dropdown_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.studio.eq_dropdown_cursor =
+                            (state.studio.eq_dropdown_cursor + 1).min(presets.len() - 1);
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        let picked = presets[state
+                            .studio
+                            .eq_dropdown_cursor
+                            .min(presets.len() - 1)];
+                        apply_play_options_hit(
+                            PlayOptionsHit::SelectAudioEq(picked),
+                            0,
+                            ratatui::layout::Rect::default(),
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if state.studio.page == StudioPage::MasteringGpu && state.studio.profile_dropdown_open {
+                let profiles = ContentProfile::ALL;
+                match code {
+                    KeyCode::Esc => {
+                        state.studio.profile_dropdown_open = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.studio.profile_dropdown_cursor =
+                            state.studio.profile_dropdown_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.studio.profile_dropdown_cursor =
+                            (state.studio.profile_dropdown_cursor + 1).min(profiles.len() - 1);
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        let picked = profiles
+                            [state.studio.profile_dropdown_cursor.min(profiles.len() - 1)];
+                        apply_content_profile(state, picked);
+                    }
+                    _ => {}
+                }
+                return;
+            }
             match code {
             KeyCode::Esc | KeyCode::Char('p') => {
                 state.studio.sub_lang_dropdown_open = false;
+                state.studio.profile_dropdown_open = false;
                 state.overlay = ActiveOverlay::None;
             }
             KeyCode::Char('/') if state.studio.page == StudioPage::CaptionsSkip => {
@@ -12611,22 +13492,18 @@ async fn handle_overlay_key(
                 state.studio.pane_focus = 0;
             }
             KeyCode::Char('2') => {
-                state.studio.page = StudioPage::StreamNet;
-                state.studio.pane_focus = 0;
-            }
-            KeyCode::Char('3') => {
                 state.studio.page = StudioPage::MasteringGpu;
                 state.studio.pane_focus = 0;
             }
-            KeyCode::Char('4') => {
+            KeyCode::Char('3') => {
                 state.studio.page = StudioPage::AudioSync;
                 state.studio.pane_focus = 0;
             }
-            KeyCode::Char('5') => {
+            KeyCode::Char('4') => {
                 state.studio.page = StudioPage::CaptionsSkip;
                 state.studio.pane_focus = 0;
             }
-            KeyCode::Char('6') => {
+            KeyCode::Char('5') => {
                 state.studio.page = StudioPage::LiveTelemetry;
                 state.studio.pane_focus = 0;
             }
@@ -12704,21 +13581,8 @@ async fn handle_overlay_key(
                             (state.live_playback.volume + delta).clamp(0, 150);
                         state.send_player_cmd(PlayerCommand::SetVolume(state.live_playback.volume));
                     }
-                    (StudioPage::StreamNet, 1) => {
-                        cycle_network_mode(state);
-                    }
-                    (StudioPage::StreamNet, _) => {
-                        let len = Quality::ALL.len();
-                        state.play_quality_idx = if down {
-                            (state.play_quality_idx + 1) % len
-                        } else {
-                            (state.play_quality_idx + len - 1) % len
-                        };
-                        state.config.quality = Quality::ALL[state.play_quality_idx];
-                        let _ = state.config.save();
-                    }
                     (StudioPage::MasteringGpu, 1) => {
-                        let n = ManualToggle::ALL.len();
+                        let n = ManualToggle::STREAMLINED_7.len();
                         state.manual_mastering_cursor = if down {
                             (state.manual_mastering_cursor + 1) % n
                         } else {
@@ -12876,7 +13740,9 @@ async fn handle_overlay_key(
             }
             KeyCode::Char(' ') => {
                 if state.studio.page == StudioPage::MasteringGpu && state.studio.pane_focus == 1 {
-                    if let Some(&toggle) = ManualToggle::ALL.get(state.manual_mastering_cursor) {
+                    if let Some(&toggle) =
+                        ManualToggle::STREAMLINED_7.get(state.manual_mastering_cursor)
+                    {
                         apply_manual_toggle(state, toggle);
                     }
                 } else if state.has_live_ipc() {
@@ -13074,7 +13940,13 @@ async fn handle_overlay_key(
                 let hit = match code {
                     KeyCode::Char('C') => PlayOptionsHit::CycleCodecPriority,
                     KeyCode::Char('r') => PlayOptionsHit::RefreshStreamLadder,
-                    KeyCode::Char('e') => PlayOptionsHit::CycleAudioEq,
+                    KeyCode::Char('e') => {
+                        if state.studio.page == StudioPage::AudioSync {
+                            PlayOptionsHit::ToggleEqDropdown
+                        } else {
+                            PlayOptionsHit::CycleAudioEq
+                        }
+                    }
                     KeyCode::Char('u') => {
                         let has_chaps = state
                             .active_selected_video()
@@ -13337,31 +14209,63 @@ async fn handle_overlay_key(
             }
             _ => {}
         },
-        ActiveOverlay::Settings => match code {
-            KeyCode::Esc => state.overlay = ActiveOverlay::None,
-            KeyCode::Up => state.settings_cursor = state.settings_cursor.saturating_sub(1),
-            KeyCode::Down => {
-                let len = filtered_hub_items(state).len();
-                if len > 0 {
-                    state.settings_cursor = (state.settings_cursor + 1).min(len - 1);
+        ActiveOverlay::Settings => {
+            if let Some(mut dd) = state.settings_dropdown.take() {
+                match code {
+                    KeyCode::Esc => {
+                        // Dismiss dropdown only
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        dd.cursor = dd.cursor.saturating_sub(1);
+                        state.settings_dropdown = Some(dd);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if !dd.options.is_empty() {
+                            dd.cursor = (dd.cursor + 1).min(dd.options.len() - 1);
+                        }
+                        state.settings_dropdown = Some(dd);
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        apply_settings_dropdown_pick(dd.action, dd.cursor, state).await;
+                    }
+                    _ => {
+                        state.settings_dropdown = Some(dd);
+                    }
+                }
+            } else {
+                match code {
+                    KeyCode::Esc => state.overlay = ActiveOverlay::None,
+                    KeyCode::Up => state.settings_cursor = state.settings_cursor.saturating_sub(1),
+                    KeyCode::Down => {
+                        let len = filtered_hub_items(state).len();
+                        if len > 0 {
+                            state.settings_cursor = (state.settings_cursor + 1).min(len - 1);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let items = filtered_hub_items(state);
+                        if let Some(sel) = items.get(state.settings_cursor) {
+                            if let Some(dd) =
+                                ui::settings::dropdown_options_for_action(sel.id, state)
+                            {
+                                state.settings_dropdown = Some(dd);
+                            } else {
+                                execute_hub_action(sel.id, state, pool, tx, client).await;
+                            }
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        state.settings_query.pop();
+                        state.settings_cursor = 0;
+                    }
+                    KeyCode::Char(c) => {
+                        state.settings_query.push(c);
+                        state.settings_cursor = 0;
+                    }
+                    _ => {}
                 }
             }
-            KeyCode::Enter => {
-                let items = filtered_hub_items(state);
-                if let Some(sel) = items.get(state.settings_cursor) {
-                    execute_hub_action(sel.id, state, pool, tx, client).await;
-                }
-            }
-            KeyCode::Backspace => {
-                state.settings_query.pop();
-                state.settings_cursor = 0;
-            }
-            KeyCode::Char(c) => {
-                state.settings_query.push(c);
-                state.settings_cursor = 0;
-            }
-            _ => {}
-        },
+        }
         ActiveOverlay::MusicSettings => match code {
             KeyCode::Esc | KeyCode::Char('s') | KeyCode::Char(',') | KeyCode::Char('q') => {
                 state.overlay = ActiveOverlay::None;
@@ -13754,11 +14658,150 @@ async fn handle_overlay_key(
             _ => {}
         },
         ActiveOverlay::Download => {
-            if matches!(code, KeyCode::Esc | KeyCode::Char('D')) {
+            if state.download_modal.step == crate::state::DownloadModalStep::Configure
+                && !state.download_modal.video_id.is_empty()
+            {
+                let is_music = state.download_modal.kind == crate::state::DownloadMediaKind::Music;
+                let max_cursor = if is_music { 3 } else { 4 };
+                match code {
+                    KeyCode::Esc => {
+                        state.overlay = ActiveOverlay::None;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.download_modal.cursor =
+                            state.download_modal.cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.download_modal.cursor =
+                            (state.download_modal.cursor + 1).min(max_cursor);
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => {
+                        if is_music {
+                            match state.download_modal.cursor {
+                                0 => {
+                                    state.download_modal.music_format =
+                                        state.download_modal.music_format.prev();
+                                }
+                                1 => {
+                                    state.download_modal.music_bitrate =
+                                        state.download_modal.music_bitrate.prev();
+                                }
+                                2 => {
+                                    state.download_modal.embed_metadata =
+                                        !state.download_modal.embed_metadata;
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            match state.download_modal.cursor {
+                                0 => {
+                                    state.download_modal.video_quality_idx =
+                                        if state.download_modal.video_quality_idx == 0 {
+                                            Quality::ALL.len() - 1
+                                        } else {
+                                            state.download_modal.video_quality_idx - 1
+                                        };
+                                }
+                                1 => {
+                                    state.download_modal.video_format =
+                                        state.download_modal.video_format.prev();
+                                }
+                                2 => {
+                                    state.download_modal.embed_subtitles =
+                                        !state.download_modal.embed_subtitles;
+                                }
+                                3 => {
+                                    state.download_modal.embed_chapters =
+                                        !state.download_modal.embed_chapters;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                        if is_music {
+                            match state.download_modal.cursor {
+                                0 => {
+                                    state.download_modal.music_format =
+                                        state.download_modal.music_format.next();
+                                }
+                                1 => {
+                                    state.download_modal.music_bitrate =
+                                        state.download_modal.music_bitrate.next();
+                                }
+                                2 => {
+                                    state.download_modal.embed_metadata =
+                                        !state.download_modal.embed_metadata;
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            match state.download_modal.cursor {
+                                0 => {
+                                    state.download_modal.video_quality_idx =
+                                        (state.download_modal.video_quality_idx + 1)
+                                            % Quality::ALL.len();
+                                }
+                                1 => {
+                                    state.download_modal.video_format =
+                                        state.download_modal.video_format.next();
+                                }
+                                2 => {
+                                    state.download_modal.embed_subtitles =
+                                        !state.download_modal.embed_subtitles;
+                                }
+                                3 => {
+                                    state.download_modal.embed_chapters =
+                                        !state.download_modal.embed_chapters;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        launch_configured_download(state, pool, tx);
+                    }
+                    _ => {}
+                }
+            } else if matches!(code, KeyCode::Esc | KeyCode::Char('D')) {
                 state.overlay = ActiveOverlay::None;
             }
         }
         ActiveOverlay::Update => {
+            if matches!(code, KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right) {
+                state.update_modal_tab = (state.update_modal_tab + 1) % 2;
+                state.update_modal_scroll = 0;
+                return;
+            }
+            if code == KeyCode::Char('1') {
+                state.update_modal_tab = 0;
+                state.update_modal_scroll = 0;
+                return;
+            }
+            if code == KeyCode::Char('2') {
+                state.update_modal_tab = 1;
+                state.update_modal_scroll = 0;
+                return;
+            }
+            match code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.update_modal_scroll = state.update_modal_scroll.saturating_sub(1);
+                    return;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.update_modal_scroll = state.update_modal_scroll.saturating_add(1);
+                    return;
+                }
+                KeyCode::PageUp => {
+                    state.update_modal_scroll = state.update_modal_scroll.saturating_sub(6);
+                    return;
+                }
+                KeyCode::PageDown => {
+                    state.update_modal_scroll = state.update_modal_scroll.saturating_add(6);
+                    return;
+                }
+                _ => {}
+            }
             let phase_opt = state.update_modal_phase.clone();
             match phase_opt {
                 Some(crate::state::UpdateModalPhase::Available { info }) => match code {
@@ -13885,6 +14928,45 @@ async fn handle_overlay_key(
                 } else {
                     state.overlay = ActiveOverlay::None;
                 }
+            }
+            _ => {}
+        },
+        ActiveOverlay::ModePicker => match code {
+            KeyCode::Left | KeyCode::Char('h') => state.mode_picker_lite = true,
+            KeyCode::Right | KeyCode::Char('l') => state.mode_picker_lite = false,
+            KeyCode::Tab | KeyCode::BackTab => state.mode_picker_lite = !state.mode_picker_lite,
+            KeyCode::Char('1') => {
+                state.config.ui_mode = crate::config::UiMode::Lite;
+                state.config.ui_mode_chosen = true;
+                let _ = state.config.save();
+                state.overlay = ActiveOverlay::None;
+                state.show_toast("Sprout Mode enabled! Switch anytime in Settings [s].");
+            }
+            KeyCode::Char('2') => {
+                state.config.ui_mode = crate::config::UiMode::Pro;
+                state.config.ui_mode_chosen = true;
+                let _ = state.config.save();
+                state.overlay = ActiveOverlay::None;
+                state.show_toast("Savage Mode enabled! Switch anytime in Settings [s].");
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                state.config.ui_mode = if state.mode_picker_lite {
+                    crate::config::UiMode::Lite
+                } else {
+                    crate::config::UiMode::Pro
+                };
+                state.config.ui_mode_chosen = true;
+                let _ = state.config.save();
+                state.overlay = ActiveOverlay::None;
+                state.show_toast(format!(
+                    "{} Mode enabled! Switch anytime in Settings [s].",
+                    state.config.ui_mode.label()
+                ));
+            }
+            KeyCode::Esc => {
+                state.config.ui_mode_chosen = true;
+                let _ = state.config.save();
+                state.overlay = ActiveOverlay::None;
             }
             _ => {}
         },

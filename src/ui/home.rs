@@ -375,7 +375,13 @@ pub fn footer_action_at(footer_area: Rect, col: u16, row: u16) -> Option<HomeFoo
 }
 
 pub fn home_layout(frame_area: Rect) -> [Rect; 4] {
-    let hero_h = if frame_area.height <= 38 {
+    home_layout_for_mode(frame_area, false)
+}
+
+pub fn home_layout_for_mode(frame_area: Rect, hide_spotlight: bool) -> [Rect; 4] {
+    let hero_h = if hide_spotlight {
+        0
+    } else if frame_area.height <= 38 {
         6
     } else if frame_area.height <= 46 {
         7
@@ -493,7 +499,8 @@ pub fn render_home_screen(frame: &mut Frame, state: &mut AppState, modal_rect: O
         return;
     }
 
-    let [top_area, hero_area, mut grid_area, _footer_area] = home_layout(frame.area());
+    let [top_area, hero_area, mut grid_area, _footer_area] =
+        home_layout_for_mode(frame.area(), state.is_lite_mode());
     render_top_bar(frame, top_area, state);
 
     if active_cat == Category::Music {
@@ -508,7 +515,9 @@ pub fn render_home_screen(frame: &mut Frame, state: &mut AppState, modal_rect: O
         return;
     }
 
-    render_hero_stage(frame, hero_area, state, modal_rect);
+    if hero_area.height > 0 {
+        render_hero_stage(frame, hero_area, state, modal_rect);
+    }
 
     let show_now_playing = state.has_live_ipc() && grid_area.height >= 12;
     let now_playing_area = if show_now_playing {

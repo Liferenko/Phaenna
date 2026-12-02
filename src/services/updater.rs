@@ -87,10 +87,38 @@ pub struct LastSeenBuild {
 }
 
 const BUILTIN_CURRENT_RELEASE_NOTES: &[&str] = &[
-    "[FIXED] Smooth, Buffer-Free Livestreams: Fixed an issue that slowed livestreams down and caused constant buffering even on fast internet. Live broadcasts now stay smooth, responsive, and catch up effortlessly across every live profile.",
-    "[NEW] Sign In With Any Browser (No Chrome Required): You can now pick from 30+ browsers right inside the [L] Account Hub — including automatic isolated sign-in for Firefox, Zen, LibreWolf, Floorp, Waterfox, Chrome, Brave, Edge, Opera, Vivaldi, Arc, Helium, and more — plus a Custom Browser option for any newly released browser.",
-    "[NEW] Flexible Account Hub With 4 Clean Tabs: Rebuilt the [L] Account Hub into 4 uncluttered tabs — Accounts (with instant Guest Mode switching), Browser Popup, Cookie Import (with a simple 3-step guide + headless CLI import), and OAuth 2.0 Sign-In.",
-    "[IMPROVED] Special Thanks to phamTuan207 & pirate-boop: Huge thanks to phamTuan207 for tracking down and fixing the livestream buffering bug, and to pirate-boop for the thoughtful NixOS feedback that inspired our browser-independent sign-in system!",
+    "[NEW] Sprout & Savage Mode Picker: Choose Sprout Mode on startup for a clean, minimal, jargon-free interface, or Savage Mode for the full multi-page studio and power controls. You can switch between Sprout and Savage anytime in Settings.",
+    "[NEW] Streamlined Sprout Mode Experience: Removes Feature Spotlight for a bigger video grid, introduces a single-page Playback Presets popup (Eco / Balanced / Quality with stretched symmetrical Thermal & Resource Budget bars, Resolution, Subtitles, 12-preset Sound & EQ dropdown, and Night Audio), simplifies Settings into plain-English controls, and uses a spacious 2-column Video Detail layout.",
+    "[NEW] 2-Step Video & Music Downloader: Press D on any video or YouTube Music song to pick Resolution, File Format (MP4, MKV, WebM or MP3, M4A, Opus, FLAC), Audio Quality (320 / 192 / 128 kbps), Subtitles, Chapters, or Cover Art & Metadata before downloading.",
+    "[IMPROVED] Redesigned 5-Page Savage Playback Studio: Removed the redundant Stream & Net tab, moved Target Resolution into Quality & GPU, replaced profile chips with an 8-preset Profiles dropdown (Cinema, Sports, Anime, Tutorials/Code, Gaming, Podcasts, HDR Showcase, Battery Saver), streamlined the GPU tuning matrix to 7 high-impact plain-English settings, moved 10-Band EQ presets into a clean dropdown to stretch the EQ fader bars taller, retuned Quality mode to run noticeably cooler with the same sharp picture, and merged redesigned Network Protection & Buffer controls into Stream & Network.",
+    "[IMPROVED] Full Mouse Support in Calendar & Settings Hub: Upload Radar Calendar now supports clicking day tabs, week arrows, filter pills, list rows, double-clicking to play, scrolling long days, clicking Live Preview action buttons, and right-clicking for the Video Context Menu — with all keybind clutter removed. Settings / Fuzzy Command Hub now supports mouse clicks, wheel scrolling, and real clickable dropdown menus.",
+    "[IMPROVED] Cleaner Detail Deck & Scrollable 2-Tab Update Modal: Removed duplicate badges and metrics from Detail Deck across both modes, added a permanent Community Shoutouts tab honoring every contributor across all patches, and made both Update Info and Shoutouts smoothly scrollable.",
+    "[FIXED] Instant Audio on Rewind & Compact Exit Modal: Fixed the 2-3 second audio delay after pressing j to rewind, fixed missing button labels on compact Confirm Exit popups, and fixed post-update popups so they always display the complete release notes.",
+];
+
+/// Permanent Community Shoutouts & Contributors credited in the Update Modal's Shoutouts tab.
+/// Names here are permanent and never removed across future releases.
+pub const COMMUNITY_SHOUTOUTS: &[(&str, &str, &str)] = &[
+    (
+        "@phamTuan207",
+        "v1.7 & v1.9.2",
+        "Reported and contributed fixes for the background yt-dlp process pile-up (PR #2) and the HLS livestream buffering/throttling bug (PR #5).",
+    ),
+    (
+        "pirate-boop",
+        "v1.9.2",
+        "Shared thoughtful NixOS feedback that inspired Phaenna's modular browser-independent sign-in system supporting 30+ browsers without requiring Chrome.",
+    ),
+    (
+        "Ba77yogurt",
+        "v1.9",
+        "Caught and reported the '/' search shortcut bug where starting a query with 'p' auto-played a video instead of typing into the search bar.",
+    ),
+    (
+        "Budget_Confection498",
+        "v1.8 & v2.0",
+        "Reported the backwards Hebrew/Arabic RTL video titles bug (bringing full BiDi & Arabic shaping to Phaenna) and inspired the new Sprout Mode & preset-first experience!",
+    ),
 ];
 
 /// Formats a SemVer string like `"1.1.0"` into `"1.1"` while preserving non-zero patches like `"1.9.1"`.
@@ -181,13 +209,13 @@ pub fn simplify_release_notes(raw_body: &str) -> Vec<String> {
             for translated in translate_note_lines(line) {
                 push_unique_bullet(&mut bullets, translated);
             }
-            if bullets.len() >= 6 {
+            if bullets.len() >= 12 {
                 break;
             }
         }
     }
 
-    bullets.truncate(6);
+    bullets.truncate(12);
     if bullets.is_empty() {
         bullets.push(
             "[IMPROVED] Smoother video playback, cleaner YouTube Music browsing, and stability fixes."
@@ -198,7 +226,7 @@ pub fn simplify_release_notes(raw_body: &str) -> Vec<String> {
 }
 
 fn push_unique_bullet(bullets: &mut Vec<String>, candidate: String) {
-    if bullets.len() >= 6 {
+    if bullets.len() >= 12 {
         return;
     }
     let norm = candidate.to_ascii_lowercase();

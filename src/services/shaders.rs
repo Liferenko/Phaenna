@@ -746,13 +746,13 @@ mod tests {
             PerformanceMode::Quality,
         );
         assert!(flags.iter().any(|f| f == "--deband=yes"));
-        assert!(flags.iter().any(|f| f == "--deband-iterations=2"));
+        assert!(flags.iter().any(|f| f == "--deband-iterations=1"));
         assert!(flags.iter().any(|f| f == "--dscale=hermite"));
         assert!(flags.iter().any(|f| f == "--cscale=bilinear"));
         assert!(flags.iter().any(|f| f == "--dither=fruit"));
         assert!(flags.iter().any(|f| f == "--tone-mapping=spline"));
-        assert!(flags.iter().any(|f| f == "--scale=ewa_lanczos"));
-        assert!(flags.iter().any(|f| f == "--hdr-compute-peak=yes"));
+        assert!(flags.iter().any(|f| f == "--scale=spline36"));
+        assert!(flags.iter().any(|f| f == "--hdr-compute-peak=no"));
 
         let eco_sh =
             prepare_video_shaders_for(VideoShaderMode::Reference4K, PerformanceMode::Efficient)

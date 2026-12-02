@@ -3117,7 +3117,7 @@ mod tests {
         assert!(args.iter().any(|a| a == "--input-ipc-server=/tmp/yt-test.sock"));
         assert!(args.iter().any(|a| a == "--start=42.5"));
         assert!(args.iter().any(|a| a.starts_with("--glsl-shaders=")));
-        assert!(args.iter().any(|a| a == "--demuxer-max-bytes=512MiB"));
+        assert!(args.iter().any(|a| a == "--demuxer-max-bytes=160MiB"));
         assert!(args.iter().any(|a| a.contains("format-sort=")));
         assert!(args.iter().any(|a| a == "--ytdl-raw-options-append=audio-multistreams="));
         assert!(args.iter().any(|a| a == "--alang=und,orig"));

@@ -1,11 +1,13 @@
 //! Split-Deck Fuzzy Feature Command Hub (`s` / `,`) powered by `SkimMatcherV2`.
 
-use crate::state::{centered_rect, AppState};
+use crate::state::{
+    active_modal_rect, centered_rect, ActiveOverlay, AppState, SettingsDropdownState, SettingsHit,
+};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout},
-    style::{Modifier, Style},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
     Frame,
@@ -13,6 +15,7 @@ use ratatui::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HubActionId {
+    UiModeSwitch,
     QualityPreset,
     PlayerBackend,
     AutoFullscreen,
@@ -55,7 +58,122 @@ pub struct HubItem {
 
 pub fn get_hub_items(state: &AppState) -> Vec<HubItem> {
     let cfg = &state.config;
+    if cfg.ui_mode.is_lite() {
+        return vec![
+            HubItem {
+                id: HubActionId::UiModeSwitch,
+                category: "APPEARANCE & MODE",
+                label: "Interface Mode (Sprout / Savage)",
+                keywords: "sprout savage lite pro simple mode interface beginner advanced",
+                badge: format!("[ {} ▾ ]", cfg.ui_mode.label()),
+                description: "Switch between Sprout (simple presets, zero jargon) and Savage (full 6-page studio and all power controls).",
+            },
+            HubItem {
+                id: HubActionId::PerformanceMode,
+                category: "PLAYBACK",
+                label: "Performance & Heat Preset",
+                keywords: "eco balanced quality battery cool smooth heat preset",
+                badge: format!("[ {} ▾ ]", cfg.performance_mode.label()),
+                description: "Choose Eco (cool & quiet), Balanced (everyday), or Quality (sharpest picture).",
+            },
+            HubItem {
+                id: HubActionId::QualityPreset,
+                category: "PLAYBACK",
+                label: "Default Video Resolution",
+                keywords: "resolution quality 4k 1440p 1080p 720p 480p audio",
+                badge: format!("[ {} ▾ ]", cfg.quality.label()),
+                description: "Pick the maximum video resolution to stream by default.",
+            },
+            HubItem {
+                id: HubActionId::SubtitlesEnabled,
+                category: "PLAYBACK",
+                label: "Subtitles by Default",
+                keywords: "subtitles captions language text",
+                badge: if cfg.subtitles_enabled { "[ ON ]".to_string() } else { "[ OFF ]".to_string() },
+                description: "Show subtitles automatically when starting a video (you can still press 'c' anytime while watching).",
+            },
+            HubItem {
+                id: HubActionId::AutoFullscreen,
+                category: "PLAYBACK",
+                label: "Start Videos in Fullscreen",
+                keywords: "fullscreen theater big screen",
+                badge: if cfg.auto_fullscreen { "[ ON ]".to_string() } else { "[ OFF ]".to_string() },
+                description: "Open videos directly in fullscreen. Press [f] or [Esc] to exit fullscreen anytime.",
+            },
+            HubItem {
+                id: HubActionId::SponsorBlockMode,
+                category: "PLAYBACK",
+                label: "Auto-Skip Sponsors & Intros",
+                keywords: "skip sponsor intro outro ads",
+                badge: format!("[ {} ▾ ]", cfg.sponsorblock_mode.label()),
+                description: "Automatically jump past sponsor segments, intros, and outros in videos.",
+            },
+            HubItem {
+                id: HubActionId::ThemePalette,
+                category: "APPEARANCE & MODE",
+                label: "Color Theme",
+                keywords: "theme color dark palette look",
+                badge: format!("[ {} ▾ ]", crate::ui::theme::THEMES[cfg.theme_index % crate::ui::theme::THEMES.len()].name),
+                description: "Pick your favorite color theme for Phaenna.",
+            },
+            HubItem {
+                id: HubActionId::GridCardSize,
+                category: "APPEARANCE & MODE",
+                label: "Video Grid Size",
+                keywords: "grid size cards thumbnails large compact",
+                badge: format!("[ {} ▾ ]", cfg.grid_card_size.label()),
+                description: "Switch between larger thumbnails or more videos visible on screen.",
+            },
+            HubItem {
+                id: HubActionId::GoogleAccountHub,
+                category: "ACCOUNT & UPDATES",
+                label: "YouTube Account & Sign-In",
+                keywords: "account login sign in google subscriptions history",
+                badge: if state.auth_vault.is_authenticated() { "[ Signed In ]".to_string() } else { "[ Guest ]".to_string() },
+                description: "Sign in to sync your subscriptions, watch history, and YouTube Music library.",
+            },
+            HubItem {
+                id: HubActionId::CheckUpdates,
+                category: "ACCOUNT & UPDATES",
+                label: "Check for Updates",
+                keywords: "update upgrade latest version",
+                badge: if state.available_update.is_some() { "[ Update Ready ]".to_string() } else { "[ Check Now ]".to_string() },
+                description: "Check if a newer version of Phaenna is available.",
+            },
+            HubItem {
+                id: HubActionId::WhatsNewNotes,
+                category: "ACCOUNT & UPDATES",
+                label: "What's New & Shoutouts",
+                keywords: "whats new release notes changelog shoutouts credits",
+                badge: format!("[ v{} ]", crate::services::updater::short_version()),
+                description: "Read what changed in this update and see community shoutouts.",
+            },
+            HubItem {
+                id: HubActionId::AutoUpdateMode,
+                category: "ACCOUNT & UPDATES",
+                label: "Automatic Updates",
+                keywords: "auto update startup check",
+                badge: if !cfg.update.check_on_startup {
+                    "[ Off ]".to_string()
+                } else if cfg.update.auto_install {
+                    "[ Auto-Install ]".to_string()
+                } else {
+                    "[ Notify Me ]".to_string()
+                },
+                description: "Choose whether Phaenna checks for updates on startup or installs them automatically.",
+            },
+        ];
+    }
+
     vec![
+        HubItem {
+            id: HubActionId::UiModeSwitch,
+            category: "▶ PLAYBACK & STREAMING",
+            label: "Interface Mode (Savage / Sprout)",
+            keywords: "sprout savage lite pro simple mode interface beginner advanced",
+            badge: format!("[ {} ▾ ]", cfg.ui_mode.label()),
+            description: "Switch between Savage (full 6-page studio & all controls) and Sprout (clean, minimal presets with no jargon).",
+        },
         HubItem {
             id: HubActionId::QualityPreset,
             category: "▶ PLAYBACK & STREAMING",
@@ -330,14 +448,208 @@ pub fn filtered_hub_items(state: &AppState) -> Vec<HubItem> {
     scored.into_iter().map(|(_, item)| item).collect()
 }
 
-pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
-    let theme = state.base_theme();
-    let area = centered_rect(82, 74, frame.area());
+/// Build a real clickable dropdown menu for multi-choice Settings Hub items.
+/// Returns `None` for immediate toggles (booleans) or action launchers (Account, Updates, etc.).
+pub fn dropdown_options_for_action(
+    id: HubActionId,
+    state: &AppState,
+) -> Option<SettingsDropdownState> {
+    let cfg = &state.config;
+    match id {
+        HubActionId::UiModeSwitch => Some(SettingsDropdownState {
+            action: id,
+            title: "Interface Mode".to_string(),
+            options: vec![
+                ("Sprout".to_string(), "Clean, minimal presets & zero jargon".to_string()),
+                ("Savage".to_string(), "Full 5-page studio & all power controls".to_string()),
+            ],
+            active_idx: if cfg.ui_mode.is_lite() { 0 } else { 1 },
+            cursor: if cfg.ui_mode.is_lite() { 0 } else { 1 },
+        }),
+        HubActionId::PerformanceMode => {
+            use crate::config::PerformanceMode;
+            let modes = [
+                (PerformanceMode::Efficient, "Eco", "Coolest & quietest battery mode"),
+                (PerformanceMode::Balanced, "Balanced", "Everyday smooth clarity & cool fans"),
+                (PerformanceMode::Quality, "Quality", "Sharpest picture, optimized thermals"),
+                (PerformanceMode::Manual, "Custom", "Use custom Savage studio tuning"),
+            ];
+            let active = modes
+                .iter()
+                .position(|(m, _, _)| *m == cfg.performance_mode)
+                .unwrap_or(1);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Performance & Heat Preset".to_string(),
+                options: modes
+                    .iter()
+                    .map(|(_, name, desc)| ((*name).to_string(), (*desc).to_string()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::QualityPreset => {
+            use crate::config::Quality;
+            let active = Quality::ALL
+                .iter()
+                .position(|&q| q == cfg.quality)
+                .unwrap_or(0);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Default Video Resolution".to_string(),
+                options: Quality::ALL
+                    .iter()
+                    .map(|q| (q.label().to_string(), String::new()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::SponsorBlockMode => {
+            use crate::config::SponsorBlockMode;
+            let modes = [
+                (SponsorBlockMode::AutoSkipAll, "Auto-Skip All", "Skip sponsors, intros, outros & reminders"),
+                (SponsorBlockMode::SponsorOnly, "Sponsors Only", "Skip paid sponsor reads only"),
+                (SponsorBlockMode::ShowChaptersOnly, "Chapters Only", "Highlight segments without skipping"),
+                (SponsorBlockMode::Custom, "Custom Rules", "Use your per-category SponsorBlock rules"),
+                (SponsorBlockMode::Off, "Off", "Never skip segments"),
+            ];
+            let active = modes
+                .iter()
+                .position(|(m, _, _)| *m == cfg.sponsorblock_mode)
+                .unwrap_or(0);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Auto-Skip Sponsors & Intros".to_string(),
+                options: modes
+                    .iter()
+                    .map(|(_, l, d)| ((*l).to_string(), (*d).to_string()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::ThemePalette => {
+            let themes = crate::ui::theme::THEMES;
+            let active = cfg.theme_index % themes.len();
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Color Theme".to_string(),
+                options: themes
+                    .iter()
+                    .map(|t| (t.name.to_string(), String::new()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::GridCardSize => {
+            use crate::config::GridCardSize;
+            let sizes = [
+                (GridCardSize::CinemaLarge, "Large Cinema", "Bigger 16:9 cards (2–3 rows)"),
+                (GridCardSize::AdaptiveLarge, "Balanced Grid", "Adaptive 3-row YouTube grid"),
+            ];
+            let active = sizes
+                .iter()
+                .position(|(s, _, _)| *s == cfg.grid_card_size)
+                .unwrap_or(0);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Video Grid Size".to_string(),
+                options: sizes
+                    .iter()
+                    .map(|(_, l, d)| ((*l).to_string(), (*d).to_string()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::AutoUpdateMode => {
+            let active = if !cfg.update.check_on_startup {
+                0
+            } else if !cfg.update.auto_install {
+                1
+            } else {
+                2
+            };
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Automatic Updates".to_string(),
+                options: vec![
+                    ("Off".to_string(), "Manual update checks only".to_string()),
+                    ("Notify Me".to_string(), "Check on startup and ask before installing".to_string()),
+                    ("Auto-Install".to_string(), "Download & install updates quietly in background".to_string()),
+                ],
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::NetworkMode => {
+            use crate::config::NetworkMode;
+            let modes = [
+                (NetworkMode::Normal, "Full Speed", "Standard fast connection"),
+                (NetworkMode::CongestedWifi, "Slow Wi-Fi (720p)", "Extra buffer + 720p cap for shared Wi-Fi"),
+                (NetworkMode::UltraSaver, "Data Saver (480p)", "Lowest bandwidth usage"),
+            ];
+            let active = modes
+                .iter()
+                .position(|(m, _, _)| *m == cfg.network_mode)
+                .unwrap_or(0);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Network Mode".to_string(),
+                options: modes
+                    .iter()
+                    .map(|(_, l, d)| ((*l).to_string(), (*d).to_string()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        HubActionId::VideoShaders => {
+            use crate::config::VideoShaderMode;
+            let modes = [
+                (VideoShaderMode::Reference4K, "Reference 4K", "Crisp clarity & rich color"),
+                (VideoShaderMode::NeuralCinema, "Neural Upscale", "AI detail boost for 1080p"),
+                (VideoShaderMode::Anime4K, "Anime Clarity", "Clean line restoration for anime"),
+                (VideoShaderMode::Balanced, "Balanced Clean", "Light color & anti-banding"),
+                (VideoShaderMode::Off, "Original (Off)", "Unprocessed native video"),
+            ];
+            let active = modes
+                .iter()
+                .position(|(m, _, _)| *m == cfg.shader_mode)
+                .unwrap_or(0);
+            Some(SettingsDropdownState {
+                action: id,
+                title: "Picture Enhancement".to_string(),
+                options: modes
+                    .iter()
+                    .map(|(_, l, d)| ((*l).to_string(), (*d).to_string()))
+                    .collect(),
+                active_idx: active,
+                cursor: active,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub fn render_settings_modal(frame: &mut Frame, state: &mut AppState) {
+    state.settings_hitboxes.clear();
+    let theme = *state.base_theme();
+    let area = active_modal_rect(frame.area(), ActiveOverlay::Settings)
+        .unwrap_or_else(|| centered_rect(82, 74, frame.area()));
     frame.render_widget(Clear, area);
 
+    let title = if state.is_lite_mode() {
+        " PHAENNA — SETTINGS (SPROUT) "
+    } else {
+        " PHAENNA — FUZZY COMMAND HUB & SETTINGS "
+    };
     let outer = Block::default()
         .title(Span::styled(
-            " PHAENNA — FUZZY COMMAND HUB & SETTINGS ",
+            title,
             Style::default()
                 .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
@@ -355,12 +667,14 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
         .constraints([
             Constraint::Length(3),
             Constraint::Min(10),
-            Constraint::Length(1),
         ])
         .split(inner);
 
     let filter_blk = Block::default()
-        .title(Span::styled(" Filter Actions (Type to fuzzy-search) ", Style::default().fg(theme.secondary)))
+        .title(Span::styled(
+            " Search Settings (Type to filter) ",
+            Style::default().fg(theme.secondary),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme.border_focus));
@@ -368,7 +682,10 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(" > ", Style::default().fg(theme.primary)),
-            Span::styled(&state.settings_query, Style::default().fg(theme.text).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                &state.settings_query,
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("█", Style::default().fg(theme.accent)),
         ]))
         .block(filter_blk),
@@ -377,7 +694,7 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
+        .constraints([Constraint::Percentage(64), Constraint::Percentage(36)])
         .split(rows[1]);
 
     let items = filtered_hub_items(state);
@@ -397,9 +714,24 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
         0
     };
 
+    let label_w = ((list_inner.width as usize) * 54 / 100).clamp(24, 35);
+    let badge_w = (list_inner.width as usize).saturating_sub(label_w + 4).max(10);
+
     let mut lines = Vec::new();
-    for (idx, item) in items.iter().enumerate().skip(start).take(max_vis) {
+    for (vis_idx, (idx, item)) in items
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(max_vis)
+        .enumerate()
+    {
         let is_sel = idx == cursor;
+        let row_y = list_inner.y + vis_idx as u16;
+        state.settings_hitboxes.push((
+            Rect::new(list_inner.x, row_y, list_inner.width, 1),
+            SettingsHit::ClickRow(idx, item.id),
+        ));
+
         let row_style = if is_sel {
             Style::default()
                 .fg(theme.primary)
@@ -413,10 +745,12 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
             Style::default().fg(theme.accent)
         };
         let prefix = if is_sel { " ▸ " } else { "   " };
+        let lbl = crate::ui::bidi::truncate_to_width(item.label, label_w);
+        let bdg = crate::ui::bidi::truncate_to_width(&item.badge, badge_w);
         lines.push(Line::from(vec![
             Span::styled(prefix, row_style),
-            Span::styled(format!("{:<29} ", item.label.chars().take(29).collect::<String>()), row_style),
-            Span::styled(item.badge.clone(), badge_style),
+            Span::styled(format!("{:<width$} ", lbl, width = label_w), row_style),
+            Span::styled(bdg, badge_style),
         ]));
     }
     frame.render_widget(Paragraph::new(lines), list_inner);
@@ -442,7 +776,10 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
             Line::from(Span::styled(sel.description, Style::default().fg(theme.text))),
         ]
     } else {
-        vec![Line::from(Span::styled("No matching action.", Style::default().fg(theme.text_dim)))]
+        vec![Line::from(Span::styled(
+            "No matching action.",
+            Style::default().fg(theme.text_dim),
+        ))]
     };
     frame.render_widget(
         Paragraph::new(inspector_lines)
@@ -451,15 +788,101 @@ pub fn render_settings_modal(frame: &mut Frame, state: &AppState) {
         cols[1],
     );
 
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("[↑/↓] Navigate ", Style::default().fg(theme.primary)),
-            Span::styled("· [Enter] Apply / Cycle / Open ", Style::default().fg(theme.accent)),
-            Span::styled("· [Esc] Close", Style::default().fg(theme.text_dim)),
-        ]))
-        .alignment(Alignment::Center),
-        rows[2],
-    );
+    if let Some(dd) = state.settings_dropdown.clone() {
+        render_settings_dropdown(frame, area, &dd, &theme, &mut state.settings_hitboxes);
+    }
+}
+
+fn render_settings_dropdown(
+    frame: &mut Frame,
+    anchor: Rect,
+    dd: &SettingsDropdownState,
+    theme: &crate::ui::theme::ThemePalette,
+    hitboxes: &mut Vec<(Rect, SettingsHit)>,
+) {
+    let pop_w = anchor.width.saturating_sub(14).clamp(44, 66);
+    let pop_h = (dd.options.len() as u16 + 2).min(anchor.height.saturating_sub(4)).max(5);
+    let pop_x = anchor.x + anchor.width.saturating_sub(pop_w) / 2;
+    let pop_y = anchor.y + anchor.height.saturating_sub(pop_h) / 2;
+    let pop_rect = Rect::new(pop_x, pop_y, pop_w, pop_h);
+
+    frame.render_widget(Clear, pop_rect);
+    let blk = Block::default()
+        .title(Span::styled(
+            format!(" {} ", dd.title),
+            Style::default()
+                .fg(Color::Rgb(56, 189, 248))
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Rgb(56, 189, 248)));
+    let inner = blk.inner(pop_rect);
+    frame.render_widget(blk, pop_rect);
+
+    hitboxes.push((anchor, SettingsHit::CloseDropdown));
+    hitboxes.push((pop_rect, SettingsHit::DropdownNoop));
+
+    let visible = inner.height as usize;
+    let cur = dd.cursor.min(dd.options.len().saturating_sub(1));
+    let scroll = if cur >= visible && visible > 0 {
+        cur + 1 - visible
+    } else {
+        0
+    };
+    let mut lines = Vec::new();
+    for (vis_idx, (i, (label, desc))) in dd
+        .options
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+        .enumerate()
+    {
+        let is_cur = i == cur;
+        let is_active = i == dd.active_idx;
+        let marker = if is_cur {
+            " ▸ "
+        } else if is_active {
+            " ● "
+        } else {
+            "   "
+        };
+        let style = if is_cur {
+            Style::default()
+                .fg(Color::Rgb(52, 211, 153))
+                .add_modifier(Modifier::BOLD)
+        } else if is_active {
+            Style::default()
+                .fg(Color::Rgb(56, 189, 248))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.text)
+        };
+        let row_y = inner.y + vis_idx as u16;
+        hitboxes.push((
+            Rect::new(inner.x, row_y, inner.width, 1),
+            SettingsHit::PickDropdown(i),
+        ));
+        if desc.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled(marker, style),
+                Span::styled(label.clone(), style),
+            ]));
+        } else {
+            let desc_w = (inner.width as usize).saturating_sub(24).max(8);
+            lines.push(Line::from(vec![
+                Span::styled(marker, style),
+                Span::styled(format!("{:<20} ", crate::ui::bidi::truncate_to_width(label, 20)), style),
+                Span::styled(
+                    crate::ui::bidi::truncate_to_width(desc, desc_w),
+                    Style::default().fg(theme.text_dim),
+                ),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 #[cfg(test)]
@@ -485,6 +908,7 @@ mod tests {
 
         let backend = TestBackend::new(110, 32);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| render_settings_modal(f, &st)).unwrap();
+        term.draw(|f| render_settings_modal(f, &mut st)).unwrap();
+        assert!(!st.settings_hitboxes.is_empty());
     }
 }

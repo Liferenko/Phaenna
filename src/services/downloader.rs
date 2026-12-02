@@ -17,6 +17,12 @@ pub struct DownloadTask {
     pub title: String,
     pub channel_name: String,
     pub quality_format: String,
+    pub is_music: bool,
+    pub container_ext: String,
+    pub audio_bitrate: Option<String>,
+    pub embed_subtitles: bool,
+    pub embed_chapters: bool,
+    pub embed_metadata: bool,
     pub cookies_path: Option<PathBuf>,
     pub force_ipv4: bool,
     pub concurrent_fragments: u8,
@@ -83,9 +89,25 @@ pub fn get_vault_dir(channel_name: &str) -> PathBuf {
     base.join("Phaenna").join(sanitize_filename(channel_name))
 }
 
+pub fn get_music_vault_dir(artist_name: &str) -> PathBuf {
+    let base = directories::UserDirs::new()
+        .and_then(|u| u.audio_dir().map(|p| p.to_path_buf()))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join("Music"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("Phaenna").join(sanitize_filename(artist_name))
+}
+
 pub fn spawn_download_task(task: DownloadTask, pool: SqlitePool, tx: Sender<AppMessage>) {
     tokio::spawn(async move {
-        let dir = get_vault_dir(&task.channel_name);
+        let dir = if task.is_music {
+            get_music_vault_dir(&task.channel_name)
+        } else {
+            get_vault_dir(&task.channel_name)
+        };
         if let Err(e) = std::fs::create_dir_all(&dir) {
             let _ = tx
                 .send(AppMessage::DownloadFailed {
@@ -97,7 +119,17 @@ pub fn spawn_download_task(task: DownloadTask, pool: SqlitePool, tx: Sender<AppM
         }
 
         let safe_title = sanitize_filename(&task.title);
-        let out_path = dir.join(format!("{} [{}].mp4", safe_title, task.video_id));
+        let ext = if task.container_ext.trim().is_empty() {
+            if task.is_music { "mp3" } else { "mp4" }
+        } else {
+            task.container_ext.trim()
+        };
+        let out_path = dir.join(format!("{} [{}].{}", safe_title, task.video_id, ext));
+        let out_template = if task.is_music {
+            dir.join(format!("{} [{}].%(ext)s", safe_title, task.video_id))
+        } else {
+            out_path.clone()
+        };
         let bin = find_binary("yt-dlp")
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "yt-dlp".to_string());
@@ -127,14 +159,37 @@ pub fn spawn_download_task(task: DownloadTask, pool: SqlitePool, tx: Sender<AppM
         if let Some(ref lim) = task.rate_limit {
             cmd.arg("--limit-rate").arg(lim);
         }
+        if task.is_music {
+            cmd.args([
+                "-f",
+                "bestaudio/best",
+                "-x",
+                "--audio-format",
+                ext,
+            ]);
+            if let Some(ref br) = task.audio_bitrate {
+                cmd.args(["--audio-quality", br]);
+            }
+            if task.embed_metadata {
+                cmd.args(["--embed-metadata", "--embed-thumbnail"]);
+            }
+        } else {
+            cmd.args([
+                "-f",
+                &task.quality_format,
+                "--merge-output-format",
+                ext,
+            ]);
+            if task.embed_chapters {
+                cmd.arg("--embed-chapters");
+            }
+            if task.embed_subtitles {
+                cmd.args(["--embed-subs", "--sub-langs", "en,en-US,en-GB,en-orig"]);
+            }
+        }
         cmd.args([
-            "-f",
-            &task.quality_format,
-            "--merge-output-format",
-            "mp4",
-            "--embed-chapters",
             "-o",
-            &out_path.to_string_lossy(),
+            &out_template.to_string_lossy(),
             &youtube_watch_url(&task.video_id),
         ])
         .stdout(Stdio::piped())
@@ -175,7 +230,7 @@ pub fn spawn_download_task(task: DownloadTask, pool: SqlitePool, tx: Sender<AppM
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64;
-                let _ = db::user::save_offline_video(&pool, &task.video_id, &path_str, bytes, "mp4", now).await;
+                let _ = db::user::save_offline_video(&pool, &task.video_id, &path_str, bytes, ext, now).await;
                 let _ = tx
                     .send(AppMessage::DownloadComplete {
                         video_id: task.video_id,

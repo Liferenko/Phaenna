@@ -5,7 +5,9 @@
 //! 3. **RestartRequired**: Confirms upgrade & prompts `[Enter]` clean exit / `[Esc]` continue.
 //! 4. **PostUpdateWelcome**: Greets the user after updating (and accessible anytime from Settings).
 
-use crate::services::updater::{default_current_release_notes, short_sha, simplify_release_notes};
+use crate::services::updater::{
+    default_current_release_notes, short_sha, simplify_release_notes, COMMUNITY_SHOUTOUTS,
+};
 use crate::state::{active_modal_rect, ActiveOverlay, AppState, UpdateModalPhase};
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Margin, Rect},
@@ -87,15 +89,113 @@ fn push_plain_english_section(lines: &mut Vec<Line<'static>>, notes: &[String], 
         Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(""));
-    for (idx, note) in notes.iter().take(6).enumerate() {
+    for (idx, note) in notes.iter().enumerate() {
         lines.push(format_plain_english_bullet(note));
-        if idx + 1 < notes.len().min(6) {
+        if idx + 1 < notes.len() {
             lines.push(Line::from(""));
         }
     }
 }
 
-pub fn render_update_modal(frame: &mut Frame, state: &AppState) {
+fn push_shoutouts_section(lines: &mut Vec<Line<'static>>) {
+    lines.push(Line::from(Span::styled(
+        "Community Shoutouts & Contributors:",
+        Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        "Huge thanks to everyone whose bug reports, PRs, and ideas shaped Phaenna:",
+        Style::default().fg(Color::Rgb(170, 175, 195)),
+    )));
+    lines.push(Line::from(""));
+    for (idx, (name, patch, contrib)) in COMMUNITY_SHOUTOUTS.iter().enumerate() {
+        lines.push(Line::from(vec![
+            Span::styled("  ★ ", Style::default().fg(EMERALD)),
+            Span::styled(
+                (*name).to_string(),
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  ({patch}): "),
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled((*contrib).to_string(), Style::default().fg(Color::White)),
+        ]));
+        if idx + 1 < COMMUNITY_SHOUTOUTS.len() {
+            lines.push(Line::from(""));
+        }
+    }
+}
+
+fn render_tab_bar(
+    frame: &mut Frame,
+    area: Rect,
+    active_tab: usize,
+    hitboxes: &mut [Option<Rect>; 2],
+) {
+    let t0_label = if active_tab == 0 {
+        " [1 · Update Info] "
+    } else {
+        "  1 · Update Info  "
+    };
+    let t1_label = if active_tab == 1 {
+        " [2 · Shoutouts] "
+    } else {
+        "  2 · Shoutouts  "
+    };
+    let t0_style = if active_tab == 0 {
+        Style::default().fg(EMERALD).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Rgb(150, 155, 175))
+    };
+    let t1_style = if active_tab == 1 {
+        Style::default().fg(AMBER).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Rgb(150, 155, 175))
+    };
+
+    let t0_w = t0_label.chars().count() as u16;
+    let t1_w = t1_label.chars().count() as u16;
+    let gap = 3u16;
+    let total_w = t0_w + gap + t1_w;
+    let start_x = area.x + area.width.saturating_sub(total_w) / 2;
+    hitboxes[0] = Some(Rect::new(start_x, area.y, t0_w, 1));
+    hitboxes[1] = Some(Rect::new(start_x + t0_w + gap, area.y, t1_w, 1));
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(t0_label, t0_style),
+            Span::raw("   "),
+            Span::styled(t1_label, t1_style),
+        ]))
+        .alignment(Alignment::Center),
+        area,
+    );
+}
+
+fn render_continue_button(
+    frame: &mut Frame,
+    area: Rect,
+    label: &str,
+    close_hitbox: &mut Option<Rect>,
+) {
+    let w = label.chars().count() as u16;
+    let x = area.x + area.width.saturating_sub(w) / 2;
+    *close_hitbox = Some(Rect::new(x, area.y, w.min(area.width), 1));
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            label.to_string(),
+            Style::default().fg(EMERALD).add_modifier(Modifier::BOLD),
+        )))
+        .alignment(Alignment::Center),
+        area,
+    );
+}
+
+pub fn render_update_modal(frame: &mut Frame, state: &mut AppState) {
+    state.update_modal_tab_hitboxes = [None, None];
+    state.update_modal_close_hitbox = None;
+    let active_tab = state.update_modal_tab % 2;
+    let scroll = state.update_modal_scroll;
     let theme = state.base_theme();
     let area = active_modal_rect(frame.area(), ActiveOverlay::Update)
         .unwrap_or_else(|| crate::state::centered_rect(78, 74, frame.area()));
@@ -172,7 +272,15 @@ pub fn render_update_modal(frame: &mut Frame, state: &AppState) {
 
     match derived_phase {
         Some(UpdateModalPhase::Available { ref info }) => {
-            render_available(frame, inner, info, border_color);
+            render_available(
+                frame,
+                inner,
+                info,
+                border_color,
+                active_tab,
+                scroll,
+                &mut state.update_modal_tab_hitboxes,
+            );
         }
         Some(UpdateModalPhase::Downloading {
             ref info,
@@ -185,19 +293,28 @@ pub fn render_update_modal(frame: &mut Frame, state: &AppState) {
             ref new_version,
             ref simple_notes,
         }) => {
-            render_restart_required(frame, inner, new_version, simple_notes, border_color);
+            render_restart_required(frame, inner, new_version, simple_notes, border_color, scroll);
         }
         Some(UpdateModalPhase::PostUpdateWelcome {
             ref version_label,
             ref simple_notes,
         }) => {
-            render_post_update_welcome(frame, inner, version_label, simple_notes);
+            render_post_update_welcome(
+                frame,
+                inner,
+                version_label,
+                simple_notes,
+                active_tab,
+                scroll,
+                &mut state.update_modal_tab_hitboxes,
+                &mut state.update_modal_close_hitbox,
+            );
         }
         Some(UpdateModalPhase::Failed { ref error }) => {
-            render_failed(frame, inner, error, border_color);
+            render_failed(frame, inner, error, border_color, &mut state.update_modal_close_hitbox);
         }
         None => {
-            render_idle_status(frame, inner, state);
+            render_idle_status(frame, inner, state, active_tab, scroll);
         }
     }
 }
@@ -207,16 +324,21 @@ fn render_available(
     area: Rect,
     info: &crate::services::updater::UpdateInfo,
     accent: Color,
+    active_tab: usize,
+    scroll: u16,
+    tab_hitboxes: &mut [Option<Rect>; 2],
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(1),
             Constraint::Length(2),
             Constraint::Min(6),
             Constraint::Length(2),
-            Constraint::Length(2),
         ])
         .split(area);
+
+    render_tab_bar(frame, chunks[0], active_tab, tab_hitboxes);
 
     let version_lines = vec![Line::from(vec![
         Span::styled(
@@ -244,58 +366,41 @@ fn render_available(
     ])];
     frame.render_widget(
         Paragraph::new(version_lines).alignment(Alignment::Center),
-        chunks[0],
-    );
-
-    let notes = notes_for_info(info);
-    let mut notes_lines = Vec::new();
-    push_plain_english_section(&mut notes_lines, &notes, "What's New & Fixed:");
-    frame.render_widget(
-        Paragraph::new(notes_lines).wrap(Wrap { trim: false }),
         chunks[1],
     );
 
+    let mut notes_lines = Vec::new();
+    if active_tab == 1 {
+        push_shoutouts_section(&mut notes_lines);
+    } else {
+        let notes = notes_for_info(info);
+        push_plain_english_section(&mut notes_lines, &notes, "What's New & Fixed:");
+    }
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            "Your watch history, queues, playlists, and settings stay safely preserved.",
-            Style::default().fg(Color::Rgb(150, 155, 175)),
-        )))
-        .alignment(Alignment::Center),
+        Paragraph::new(notes_lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
         chunks[2],
     );
 
     let action_line = if info.is_homebrew {
-        Line::from(vec![
-            Span::styled(
-                "[Esc] ",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "Close  (Run 'brew upgrade phaenna' in your terminal)",
-                Style::default().fg(Color::Rgb(200, 200, 220)),
-            ),
-        ])
+        Line::from(Span::styled(
+            "Run 'brew upgrade phaenna' in your terminal to update.",
+            Style::default().fg(Color::Rgb(200, 200, 220)),
+        ))
     } else {
         Line::from(vec![
             Span::styled(
-                " [Enter / u] Update Now ",
+                " [ Update Now ] ",
                 Style::default()
                     .fg(EMERALD)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw("   "),
             Span::styled(
-                "[b] ",
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                " [ Later ] ",
+                Style::default().fg(Color::Rgb(180, 180, 195)),
             ),
-            Span::styled("Background   ", Style::default().fg(Color::White)),
-            Span::styled(
-                "[Esc] ",
-                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("Remind Me Later", Style::default().fg(Color::Rgb(180, 180, 195))),
         ])
     };
     frame.render_widget(
@@ -406,13 +511,13 @@ fn render_restart_required(
     new_version: &str,
     simple_notes: &[String],
     accent: Color,
+    scroll: u16,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(2),
             Constraint::Min(5),
-            Constraint::Length(2),
             Constraint::Length(2),
         ])
         .split(area);
@@ -438,105 +543,97 @@ fn render_restart_required(
         "What's Included in This Update:",
     );
     frame.render_widget(
-        Paragraph::new(notes_lines).wrap(Wrap { trim: false }),
+        Paragraph::new(notes_lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
         chunks[1],
-    );
-
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            "Your watch history, queues, playlists, and settings are safely preserved.",
-            Style::default().fg(Color::Rgb(160, 160, 180)),
-        )))
-        .alignment(Alignment::Center),
-        chunks[2],
     );
 
     frame.render_widget(
         Paragraph::new(vec![Line::from(vec![
             Span::styled(
-                " [Enter] Exit Phaenna to Relaunch ",
+                " [ Exit to Relaunch ] ",
                 Style::default()
                     .fg(EMERALD)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw("    "),
             Span::styled(
-                "[Esc] ",
-                Style::default()
-                    .fg(Color::Rgb(160, 160, 180))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "Continue Current Session",
+                " [ Continue Session ] ",
                 Style::default().fg(Color::Rgb(160, 160, 180)),
             ),
         ])])
         .alignment(Alignment::Center),
-        chunks[3],
+        chunks[2],
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_post_update_welcome(
     frame: &mut Frame,
     area: Rect,
     _version_label: &str,
     simple_notes: &[String],
+    active_tab: usize,
+    scroll: u16,
+    tab_hitboxes: &mut [Option<Rect>; 2],
+    close_hitbox: &mut Option<Rect>,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(1),
             Constraint::Length(2),
             Constraint::Min(6),
-            Constraint::Length(2),
             Constraint::Length(2),
         ])
         .split(area);
 
+    render_tab_bar(frame, chunks[0], active_tab, tab_hitboxes);
+
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "You are running the latest version of Phaenna! Here is what changed:",
+            if active_tab == 1 {
+                "Thank you to the community members who helped build Phaenna!"
+            } else {
+                "You are running the latest version of Phaenna! Here is what changed:"
+            },
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         )))
         .alignment(Alignment::Center),
-        chunks[0],
-    );
-
-    let notes = if simple_notes.is_empty() {
-        default_current_release_notes()
-    } else {
-        simple_notes.to_vec()
-    };
-    let mut notes_lines = Vec::new();
-    push_plain_english_section(&mut notes_lines, &notes, "What's New & Fixed:");
-    frame.render_widget(
-        Paragraph::new(notes_lines).wrap(Wrap { trim: false }),
         chunks[1],
     );
 
+    let mut notes_lines = Vec::new();
+    if active_tab == 1 {
+        push_shoutouts_section(&mut notes_lines);
+    } else {
+        let notes = if simple_notes.is_empty() {
+            default_current_release_notes()
+        } else {
+            simple_notes.to_vec()
+        };
+        push_plain_english_section(&mut notes_lines, &notes, "What's New & Fixed:");
+    }
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            "Tip: Re-open these release notes anytime from Settings [s] -> What's New & Release Notes.",
-            Style::default().fg(Color::Rgb(150, 155, 175)),
-        )))
-        .alignment(Alignment::Center),
+        Paragraph::new(notes_lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
         chunks[2],
     );
 
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled(
-            " [Enter / Space / Esc] Start Watching ",
-            Style::default()
-                .fg(EMERALD)
-                .add_modifier(Modifier::BOLD),
-        )]))
-        .alignment(Alignment::Center),
-        chunks[3],
-    );
+    render_continue_button(frame, chunks[3], " [ Start Watching ] ", close_hitbox);
 }
 
-fn render_failed(frame: &mut Frame, area: Rect, error: &str, accent: Color) {
+fn render_failed(
+    frame: &mut Frame,
+    area: Rect,
+    error: &str,
+    accent: Color,
+    close_hitbox: &mut Option<Rect>,
+) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -573,31 +670,28 @@ fn render_failed(frame: &mut Frame, area: Rect, error: &str, accent: Color) {
         chunks[1],
     );
 
-    frame.render_widget(
-        Paragraph::new(vec![Line::from(vec![
-            Span::styled(
-                "[Enter / Esc] ",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("Dismiss", Style::default().fg(Color::Rgb(180, 180, 180))),
-        ])])
-        .alignment(Alignment::Center),
-        chunks[2],
-    );
+    render_continue_button(frame, chunks[2], " [ Dismiss ] ", close_hitbox);
 }
 
-fn render_idle_status(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_idle_status(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+    active_tab: usize,
+    scroll: u16,
+) {
     let theme = state.base_theme();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(1),
             Constraint::Length(2),
             Constraint::Min(6),
             Constraint::Length(2),
         ])
         .split(area);
+
+    render_tab_bar(frame, chunks[0], active_tab, &mut state.update_modal_tab_hitboxes);
 
     let status_text = if state.is_checking_update {
         format!(
@@ -616,28 +710,27 @@ fn render_idle_status(frame: &mut Frame, area: Rect, state: &AppState) {
         Paragraph::new(status_text)
             .alignment(Alignment::Center)
             .style(Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
-
-    let mut notes_lines = Vec::new();
-    push_plain_english_section(
-        &mut notes_lines,
-        &default_current_release_notes(),
-        "What's New & Fixed:",
-    );
-    frame.render_widget(
-        Paragraph::new(notes_lines).wrap(Wrap { trim: false }),
         chunks[1],
     );
 
+    let mut notes_lines = Vec::new();
+    if active_tab == 1 {
+        push_shoutouts_section(&mut notes_lines);
+    } else {
+        push_plain_english_section(
+            &mut notes_lines,
+            &default_current_release_notes(),
+            "What's New & Fixed:",
+        );
+    }
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("[r] Re-Check Updates ", Style::default().fg(EMERALD)),
-            Span::styled("· [Esc] Close", Style::default().fg(theme.text_dim)),
-        ]))
-        .alignment(Alignment::Center),
+        Paragraph::new(notes_lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
         chunks[2],
     );
+
+    render_continue_button(frame, chunks[3], " [ Close ] ", &mut state.update_modal_close_hitbox);
 }
 
 #[cfg(test)]
@@ -665,17 +758,28 @@ mod tests {
 
         st.open_update_modal(info.clone());
         let mut term = Terminal::new(TestBackend::new(130, 42)).unwrap();
-        term.draw(|f| render_update_modal(f, &st)).unwrap();
+        term.draw(|f| render_update_modal(f, &mut st)).unwrap();
         let avail_text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(avail_text.contains("Update Now"));
         assert!(avail_text.contains("What's New & Fixed:"));
         assert!(avail_text.contains("How to use:"));
 
         st.open_post_update_welcome("main@abcdef1".to_string(), info.simple_notes.clone());
-        term.draw(|f| render_update_modal(f, &st)).unwrap();
+        term.draw(|f| render_update_modal(f, &mut st)).unwrap();
         let welcome_text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(welcome_text.contains("Phaenna Just Got Better! (main@abcdef1)"));
         assert!(welcome_text.contains("Start Watching"));
-        assert!(welcome_text.contains("What's New & Release Notes"));
+        assert!(!welcome_text.contains("Tip: Re-open"));
+
+        // Tab 2: Shoutouts displays all community contributors including Budget_Confection498
+        st.update_modal_tab = 1;
+        st.update_modal_scroll = 0;
+        term.draw(|f| render_update_modal(f, &mut st)).unwrap();
+        let shout_text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(shout_text.contains("Community Shoutouts"));
+        assert!(shout_text.contains("@phamTuan207"));
+        assert!(shout_text.contains("pirate-boop"));
+        assert!(shout_text.contains("Ba77yogurt"));
+        assert!(shout_text.contains("Budget_Confection498"));
     }
 }

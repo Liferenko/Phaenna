@@ -1,7 +1,7 @@
 //! Page 6 — `[6] Stream Health`: Consumer-first Stream Health, Connection Speed,
 //! Live Broadcast Controls, and plain-English Recent Activity feed.
 
-use crate::config::{LiveStreamMode, Quality};
+use crate::config::{LiveStreamMode, NetworkMode, Quality};
 use crate::state::{AppState, EventLogFilter, PlayOptionsHit};
 use crate::ui::studio::widgets::{
     format_hms, format_speed_bps, push_pane_hit, render_braille_dual_chart_lines,
@@ -24,8 +24,8 @@ pub fn render_telemetry_page(frame: &mut Frame, area: Rect, state: &mut AppState
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(5),     // Top 3 glanceable Stream Health cards
-            Constraint::Percentage(44), // Clean Live Connection Speed wave
-            Constraint::Min(8),        // Bottom: Live Stream Controls + Recent Activity
+            Constraint::Percentage(36), // Clean Live Connection Speed wave
+            Constraint::Min(10),       // Bottom: Network Protection & Buffer + Recent Activity
         ])
         .split(area);
 
@@ -34,10 +34,10 @@ pub fn render_telemetry_page(frame: &mut Frame, area: Rect, state: &mut AppState
 
     let bot_cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(46), Constraint::Percentage(54)])
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(rows[2]);
 
-    render_live_controls(frame, bot_cols[0], state);
+    render_network_and_live_controls(frame, bot_cols[0], state);
     render_recent_activity(frame, bot_cols[1], state);
 }
 
@@ -289,133 +289,169 @@ fn render_connection_speed_wave(frame: &mut Frame, area: Rect, state: &AppState)
     );
 }
 
-fn render_live_controls(frame: &mut Frame, area: Rect, state: &mut AppState) {
+fn render_network_and_live_controls(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let theme = *state.base_theme();
     let focused = state.studio.pane_focus == 0;
-    let blk = section_block(" Live Stream Controls ", focused, &theme);
+    let blk = section_block(" Network Protection & Buffer ", focused, &theme);
     let inner = blk.inner(area);
     frame.render_widget(blk, area);
-    if inner.width < 22 || inner.height < 5 {
+    push_pane_hit(&mut state.live_playback.play_hitboxes, area, 0);
+    if inner.width < 22 || inner.height < 6 {
         return;
     }
 
-    let live = state.has_live_ipc();
     let is_live_stream = state.live_playback.is_live_stream
         || state
             .active_selected_video()
             .is_some_and(|v| v.is_live_stream());
     let live_mode = state.config.live_mode;
+    let net_mode = state.config.network_mode;
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // 0: Stream Type
-            Constraint::Length(1), // 1: Latency Mode
-            Constraint::Length(1), // 2: Spacer
-            Constraint::Length(1), // 3: Live Jump Actions
-            Constraint::Length(1), // 4: Quick Fix / Relaunch
+            Constraint::Length(1), // 0: Connection Mode pills
+            Constraint::Length(1), // 1: Auto Quality Drop on Stall
+            Constraint::Length(1), // 2: IPv4 Route Fix
+            Constraint::Length(1), // 3: Compact Buffer Summary
+            Constraint::Length(1), // 4: Spacer
+            Constraint::Length(1), // 5: Live Latency Mode pills
+            Constraint::Length(1), // 6: Jump to Live / Watch From Start
             Constraint::Min(0),
         ])
         .split(inner);
 
     let lag = state.live_playback.live_edge_lag_secs(state.active_playback_pos);
+    let stalls = state.live_playback.stall_count;
     let hits = &mut state.live_playback.play_hitboxes;
-    let red = Color::Rgb(248, 113, 113);
     let green = Color::Rgb(52, 211, 153);
+    let amber = Color::Rgb(251, 191, 36);
+    let sky = Color::Rgb(56, 189, 248);
 
-    // 0: Stream Type
-    let type_lbl = if is_live_stream {
-        format!("Live Broadcast ({lag:.0}s behind live)")
-    } else {
-        "On-Demand Video".to_string()
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(" Stream:  ", Style::default().fg(theme.text_dim)),
-            Span::styled(
-                type_lbl,
-                Style::default()
-                    .fg(if is_live_stream { red } else { theme.text })
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])),
+    // 0: Connection Mode pills
+    let net_pills = [
+        (NetworkMode::Normal, "Full Speed", green),
+        (NetworkMode::CongestedWifi, "Slow Wi-Fi", amber),
+        (NetworkMode::UltraSaver, "Data Saver", sky),
+    ]
+    .into_iter()
+    .map(|(m, lbl, col)| {
+        let active = m == net_mode;
+        (
+            if active { format!("[{lbl}]") } else { format!(" {lbl} ") },
+            pill_style(active, col, theme.text_dim),
+            PlayOptionsHit::SetNetworkMode(m),
+        )
+    })
+    .collect::<Vec<_>>();
+    render_inline_pills(
+        frame,
         rows[0],
+        Some((" Wi-Fi:   ", Style::default().fg(theme.text_dim))),
+        &net_pills,
+        hits,
     );
 
-    // 1: Latency Mode pills
+    // 1: Auto Quality Drop on Buffer
+    let abr_on = state.config.auto_abr_downshift;
+    render_inline_pills(
+        frame,
+        rows[1],
+        Some((" Guard:   ", Style::default().fg(theme.text_dim))),
+        &[(
+            if abr_on {
+                "[Auto-Lower Quality on Stall: ON]".to_string()
+            } else {
+                "[Auto-Lower Quality on Stall: OFF]".to_string()
+            },
+            pill_style(abr_on, green, theme.text_dim),
+            PlayOptionsHit::ToggleAutoAbr,
+        )],
+        hits,
+    );
+
+    // 2: IPv4 Route Fix
+    let ipv4_on = state.config.force_ipv4;
+    render_inline_pills(
+        frame,
+        rows[2],
+        Some((" Routing: ", Style::default().fg(theme.text_dim))),
+        &[(
+            if ipv4_on {
+                "[IPv4 Route Fix: ON]".to_string()
+            } else {
+                "[IPv4 Route Fix: OFF]".to_string()
+            },
+            pill_style(ipv4_on, amber, theme.text_dim),
+            PlayOptionsHit::ToggleForceIpv4,
+        )],
+        hits,
+    );
+
+    // 3: Clean 1-line Buffer Summary
+    let cache_mode = if net_mode.use_disk_cache() { "Disk + RAM" } else { "RAM" };
+    let readahead = net_mode.vod_readahead_secs();
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" Buffer:  ", Style::default().fg(theme.text_dim)),
+            Span::styled(
+                format!("{readahead}s ahead · {cache_mode} · Stalls: {stalls}"),
+                Style::default().fg(theme.text),
+            ),
+        ])),
+        rows[3],
+    );
+
+    // 5: Live Stream Mode pills
     let live_modes = [
-        LiveStreamMode::Off,
-        LiveStreamMode::BalancedLive,
-        LiveStreamMode::LowLatency,
-        LiveStreamMode::SmoothDvr,
+        (LiveStreamMode::Off, "Standard"),
+        (LiveStreamMode::BalancedLive, "Balanced"),
+        (LiveStreamMode::LowLatency, "Low Lag"),
+        (LiveStreamMode::SmoothDvr, "Smooth DVR"),
     ];
     let lat_pills = live_modes
-        .iter()
-        .map(|m| {
-            let active = *m == live_mode;
-            let friendly = match m {
-                LiveStreamMode::Off => "Standard",
-                LiveStreamMode::BalancedLive => "Balanced",
-                LiveStreamMode::LowLatency => "Low Lag",
-                LiveStreamMode::SmoothDvr => "Smooth DVR",
-            };
+        .into_iter()
+        .map(|(m, friendly)| {
+            let active = m == live_mode;
             (
-                if active {
-                    format!("[{friendly}]")
-                } else {
-                    format!(" {friendly} ")
-                },
+                if active { format!("[{friendly}]") } else { format!(" {friendly} ") },
                 pill_style(active, theme.primary, theme.text_dim),
-                PlayOptionsHit::SetLiveMode(*m),
+                PlayOptionsHit::SetLiveMode(m),
             )
         })
         .collect::<Vec<_>>();
     render_inline_pills(
         frame,
-        rows[1],
-        Some((" Latency: ", Style::default().fg(theme.text_dim))),
+        rows[5],
+        Some((" Live:    ", Style::default().fg(theme.text_dim))),
         &lat_pills,
         hits,
     );
 
-    // 3: Live Actions
+    // 6: Live Actions (shown cleanly when watching a livestream or ready)
+    let jump_lbl = if is_live_stream {
+        format!("[Jump to Live (-{lag:.0}s)]")
+    } else {
+        "[Jump to Live]".to_string()
+    };
     render_inline_pills(
         frame,
-        rows[3],
-        Some((" Jump:    ", Style::default().fg(theme.text_dim))),
+        rows[6],
+        Some((" Actions: ", Style::default().fg(theme.text_dim))),
         &[
             (
-                "[Jump to Live Now]".to_string(),
+                jump_lbl,
                 Style::default().fg(green).add_modifier(Modifier::BOLD),
                 PlayOptionsHit::JumpToLiveEdge,
             ),
             (
-                "[Start]".to_string(),
-                Style::default().fg(theme.secondary),
+                "[Watch From Start]".to_string(),
+                Style::default().fg(sky),
                 PlayOptionsHit::PlayLiveFromStart,
             ),
         ],
         hits,
     );
-
-    // 4: Quick Fix
-    render_inline_pills(
-        frame,
-        rows[4],
-        Some((" Action:  ", Style::default().fg(theme.text_dim))),
-        &[(
-            if live {
-                "[Reconnect / Apply]".to_string()
-            } else {
-                "[Launch Video]".to_string()
-            },
-            Style::default().fg(theme.primary).add_modifier(Modifier::BOLD),
-            PlayOptionsHit::LaunchOrRelaunch,
-        )],
-        hits,
-    );
-
-    push_pane_hit(hits, area, 0);
 }
 
 fn render_recent_activity(frame: &mut Frame, area: Rect, state: &mut AppState) {

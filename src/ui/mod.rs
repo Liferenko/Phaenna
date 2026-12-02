@@ -58,6 +58,7 @@ pub fn render_app(frame: &mut Frame, state: &mut AppState) {
         ActiveOverlay::Download => download::render_download_modal(frame, state),
         ActiveOverlay::Update => update_modal::render_update_modal(frame, state),
         ActiveOverlay::ConfirmQuit => help::render_confirm_quit_modal(frame, state),
+        ActiveOverlay::ModePicker => help::render_mode_picker_modal(frame, state),
     }
 
     if state.context_menu.is_some() {

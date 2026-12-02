@@ -1492,16 +1492,47 @@ impl ManualMasteringConfig {
                 super_res: SuperResMode::Auto1080p,
                 codec_priority: CodecPriority::AutoSilicon,
                 hwdec: HwdecMode::AutoZeroCopy,
-                hdr_compute_peak: true,
+                hdr_compute_peak: false,
                 tone_map: ToneMapMode::Spline,
                 glsl_stage: GlslStageMode::FullMastering,
-                deband: DebandTier::ThreePassStudio,
-                gpu_scaler: GpuScalerMode::EwaLanczos,
-                demuxer_cache: DemuxerCachePreset::Large512M,
+                deband: DebandTier::OnePassCool,
+                gpu_scaler: GpuScalerMode::Spline36,
+                demuxer_cache: DemuxerCachePreset::Medium160M,
                 organic_grain: OrganicGrainTier::Subtle,
                 governor_mode: DynamicGovernorMode::Auto,
             },
         }
+    }
+}
+
+/// Interface complexity mode: `Lite` ("Sprout" — clean presets & zero jargon) vs `Pro` ("Savage" — full Studio & power controls).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiMode {
+    #[serde(alias = "sprout")]
+    Lite,
+    #[default]
+    #[serde(alias = "savage")]
+    Pro,
+}
+
+impl UiMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lite => "Sprout",
+            Self::Pro => "Savage",
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Lite => Self::Pro,
+            Self::Pro => Self::Lite,
+        }
+    }
+
+    pub const fn is_lite(self) -> bool {
+        matches!(self, Self::Lite)
     }
 }
 
@@ -2347,6 +2378,10 @@ pub struct Config {
     #[serde(default)]
     pub subtitle_style: crate::services::substyler::SubtitleStyleConfig,
     #[serde(default)]
+    pub ui_mode: UiMode,
+    #[serde(default)]
+    pub ui_mode_chosen: bool,
+    #[serde(default)]
     pub picture: PictureConfig,
     #[serde(default)]
     pub music: MusicSettingsConfig,
@@ -2397,6 +2432,8 @@ impl Default for Config {
             update: UpdateConfig::default(),
             analysis: AnalysisConfig::default(),
             subtitle_style: crate::services::substyler::SubtitleStyleConfig::default(),
+            ui_mode: UiMode::default(),
+            ui_mode_chosen: false,
             picture: PictureConfig::default(),
             music: MusicSettingsConfig::default(),
         }
@@ -2669,15 +2706,16 @@ mod tests {
         assert_eq!(bal.organic_grain, OrganicGrainTier::Subtle);
         assert_eq!(bal.governor_mode, DynamicGovernorMode::Auto);
 
-        // Quality (MAX) preset uses AutoSilicon, AutoZeroCopy, conditional 1080p 2x, EWA Lanczos & Subtle Grain
+        // Quality preset keeps full mastering + 1080p 2x upscale while using cooler Spline36, 1-pass deband, static HDR spline, and 160MiB cache
         let qual = ManualMasteringConfig::from_preset(PerformanceMode::Quality);
         assert_eq!(qual.super_res, SuperResMode::Auto1080p);
         assert_eq!(qual.codec_priority, CodecPriority::AutoSilicon);
         assert_eq!(qual.hwdec, HwdecMode::AutoZeroCopy);
-        assert!(qual.hdr_compute_peak);
+        assert!(!qual.hdr_compute_peak);
         assert_eq!(qual.glsl_stage, GlslStageMode::FullMastering);
-        assert_eq!(qual.deband, DebandTier::ThreePassStudio);
-        assert_eq!(qual.gpu_scaler, GpuScalerMode::EwaLanczos);
+        assert_eq!(qual.deband, DebandTier::OnePassCool);
+        assert_eq!(qual.gpu_scaler, GpuScalerMode::Spline36);
+        assert_eq!(qual.demuxer_cache, DemuxerCachePreset::Medium160M);
         assert_eq!(qual.organic_grain, OrganicGrainTier::Subtle);
         assert_eq!(qual.governor_mode, DynamicGovernorMode::Auto);
 

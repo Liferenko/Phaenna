@@ -369,6 +369,7 @@ pub enum ActiveOverlay {
     Download,
     Update,
     ConfirmQuit,
+    ModePicker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1307,6 +1308,210 @@ impl SortOrder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsHit {
+    ClickRow(usize, crate::ui::settings::HubActionId),
+    PickDropdown(usize),
+    CloseDropdown,
+    DropdownNoop,
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsDropdownState {
+    pub action: crate::ui::settings::HubActionId,
+    pub title: String,
+    pub options: Vec<(String, String)>, // (label, description)
+    pub cursor: usize,
+    pub active_idx: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum CalendarHit {
+    PrevWeek,
+    NextWeek,
+    SelectDay(usize),
+    CycleFilter,
+    SelectRow(usize, VideoItem),
+    PlayVideo(VideoItem),
+    OpenDetail(VideoItem),
+    ToggleQueue(VideoItem),
+    ToggleWatchLater(VideoItem),
+    DownloadVideo(VideoItem),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DownloadMediaKind {
+    #[default]
+    Video,
+    Music,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoDownloadFormat {
+    #[default]
+    Mp4,
+    Mkv,
+    Webm,
+}
+
+impl VideoDownloadFormat {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "MP4 (Most Compatible)",
+            Self::Mkv => "MKV (Best Quality & Subs)",
+            Self::Webm => "WebM (Compact)",
+        }
+    }
+    pub const fn ext(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Mkv => "mkv",
+            Self::Webm => "webm",
+        }
+    }
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Mp4 => Self::Mkv,
+            Self::Mkv => Self::Webm,
+            Self::Webm => Self::Mp4,
+        }
+    }
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Mp4 => Self::Webm,
+            Self::Mkv => Self::Mp4,
+            Self::Webm => Self::Mkv,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MusicDownloadFormat {
+    #[default]
+    Mp3,
+    M4a,
+    Opus,
+    Flac,
+}
+
+impl MusicDownloadFormat {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mp3 => "MP3 (Works Everywhere)",
+            Self::M4a => "M4A / AAC (Apple & Mobile)",
+            Self::Opus => "Opus (Best Size & Clarity)",
+            Self::Flac => "FLAC (Lossless Container)",
+        }
+    }
+    pub const fn ext(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::M4a => "m4a",
+            Self::Opus => "opus",
+            Self::Flac => "flac",
+        }
+    }
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Mp3 => Self::M4a,
+            Self::M4a => Self::Opus,
+            Self::Opus => Self::Flac,
+            Self::Flac => Self::Mp3,
+        }
+    }
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Mp3 => Self::Flac,
+            Self::M4a => Self::Mp3,
+            Self::Opus => Self::M4a,
+            Self::Flac => Self::Opus,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MusicBitrate {
+    #[default]
+    High320,
+    Medium192,
+    Compact128,
+}
+
+impl MusicBitrate {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::High320 => "High (320 kbps)",
+            Self::Medium192 => "Standard (192 kbps)",
+            Self::Compact128 => "Compact (128 kbps)",
+        }
+    }
+    pub const fn yt_dlp_quality(self) -> &'static str {
+        match self {
+            Self::High320 => "320K",
+            Self::Medium192 => "192K",
+            Self::Compact128 => "128K",
+        }
+    }
+    pub const fn next(self) -> Self {
+        match self {
+            Self::High320 => Self::Medium192,
+            Self::Medium192 => Self::Compact128,
+            Self::Compact128 => Self::High320,
+        }
+    }
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::High320 => Self::Compact128,
+            Self::Medium192 => Self::High320,
+            Self::Compact128 => Self::Medium192,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DownloadModalStep {
+    #[default]
+    Configure,
+    Progress,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadModalState {
+    pub step: DownloadModalStep,
+    pub kind: DownloadMediaKind,
+    pub video_id: String,
+    pub title: String,
+    pub channel_name: String,
+    pub cursor: usize,
+    pub video_quality_idx: usize,
+    pub video_format: VideoDownloadFormat,
+    pub embed_subtitles: bool,
+    pub embed_chapters: bool,
+    pub music_format: MusicDownloadFormat,
+    pub music_bitrate: MusicBitrate,
+    pub embed_metadata: bool,
+}
+
+impl Default for DownloadModalState {
+    fn default() -> Self {
+        Self {
+            step: DownloadModalStep::Configure,
+            kind: DownloadMediaKind::Video,
+            video_id: String::new(),
+            title: String::new(),
+            channel_name: String::new(),
+            cursor: 0,
+            video_quality_idx: 2, // 1080p default
+            video_format: VideoDownloadFormat::Mp4,
+            embed_subtitles: true,
+            embed_chapters: true,
+            music_format: MusicDownloadFormat::Mp3,
+            music_bitrate: MusicBitrate::High320,
+            embed_metadata: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpdateModalPhase {
     Available {
@@ -1512,14 +1717,25 @@ pub struct AppState {
     pub calendar_item_cursor: usize,
     pub calendar_filter: CalendarFilter,
     pub calendar_tz_offset: i64,
+    pub calendar_hitboxes: Vec<(Rect, CalendarHit)>,
+    pub calendar_list_rect: Rect,
+    pub calendar_preview_video: Option<VideoItem>,
+    pub calendar_last_click: Option<(usize, Instant)>,
 
     pub remote_handle: Option<RemoteServerHandle>,
     pub cast_devices: Vec<CastDevice>,
     pub cast_cursor: usize,
     pub is_scanning_cast: bool,
     pub active_download: Option<DownloadJobState>,
+    pub download_modal: DownloadModalState,
     pub available_update: Option<UpdateInfo>,
     pub update_modal_phase: Option<UpdateModalPhase>,
+    pub update_modal_tab: usize,
+    pub update_modal_scroll: u16,
+    pub update_modal_tab_hitboxes: [Option<Rect>; 2],
+    pub update_modal_close_hitbox: Option<Rect>,
+    pub settings_hitboxes: Vec<(Rect, SettingsHit)>,
+    pub settings_dropdown: Option<SettingsDropdownState>,
     pub update_status: Option<String>,
     pub update_progress: f32,
     pub is_checking_update: bool,
@@ -1530,6 +1746,9 @@ pub struct AppState {
     pub yielded_fullscreen_window: Option<(String, i32)>,
     pub should_quit: bool,
     pub quit_confirm_yes: bool,
+    pub mode_picker_lite: bool,
+    pub mode_picker_pending: bool,
+    pub mode_picker_hitboxes: [Option<Rect>; 2],
 
     // Toast & focused-card stock-ticker marquee
     pub toast: Option<(String, Instant)>,
@@ -1747,14 +1966,25 @@ impl AppState {
             calendar_item_cursor: 0,
             calendar_filter: CalendarFilter::All,
             calendar_tz_offset: 0,
+            calendar_hitboxes: Vec::new(),
+            calendar_list_rect: Rect::default(),
+            calendar_preview_video: None,
+            calendar_last_click: None,
 
             remote_handle: None,
             cast_devices: Vec::new(),
             cast_cursor: 0,
             is_scanning_cast: false,
             active_download: None,
+            download_modal: DownloadModalState::default(),
             available_update: None,
             update_modal_phase: None,
+            update_modal_tab: 0,
+            update_modal_scroll: 0,
+            update_modal_tab_hitboxes: [None, None],
+            update_modal_close_hitbox: None,
+            settings_hitboxes: Vec::new(),
+            settings_dropdown: None,
             update_status: None,
             update_progress: 0.0,
             is_checking_update: false,
@@ -1765,6 +1995,9 @@ impl AppState {
             yielded_fullscreen_window: None,
             should_quit: false,
             quit_confirm_yes: false,
+            mode_picker_lite: true,
+            mode_picker_pending: false,
+            mode_picker_hitboxes: [None, None],
 
             toast: None,
             ticker_step: 0,
@@ -1816,9 +2049,15 @@ impl AppState {
         }
     }
 
+    pub fn is_lite_mode(&self) -> bool {
+        self.config.ui_mode.is_lite()
+    }
+
     pub fn open_update_modal(&mut self, info: UpdateInfo) {
         self.available_update = Some(info.clone());
         self.update_modal_phase = Some(UpdateModalPhase::Available { info });
+        self.update_modal_tab = 0;
+        self.update_modal_scroll = 0;
         self.overlay = ActiveOverlay::Update;
         self.kitty_flush_needed = true;
     }
@@ -1934,6 +2173,8 @@ impl AppState {
             version_label,
             simple_notes,
         });
+        self.update_modal_tab = 0;
+        self.update_modal_scroll = 0;
         self.overlay = ActiveOverlay::Update;
         self.kitty_flush_needed = true;
     }
@@ -1941,7 +2182,13 @@ impl AppState {
     pub fn close_update_modal(&mut self) {
         self.update_modal_phase = None;
         if self.overlay == ActiveOverlay::Update {
-            self.overlay = ActiveOverlay::None;
+            if self.mode_picker_pending {
+                self.mode_picker_pending = false;
+                self.mode_picker_lite = self.config.ui_mode.is_lite() || !self.config.ui_mode_chosen;
+                self.overlay = ActiveOverlay::ModePicker;
+            } else {
+                self.overlay = ActiveOverlay::None;
+            }
             self.kitty_flush_needed = true;
         }
     }
@@ -3277,6 +3524,16 @@ pub enum ManualToggle {
 }
 
 impl ManualToggle {
+    pub const STREAMLINED_7: [Self; 7] = [
+        Self::SuperRes,
+        Self::GovernorMode,
+        Self::GlslStage,
+        Self::ToneMap,
+        Self::Motion,
+        Self::OrganicGrain,
+        Self::DemuxerCache,
+    ];
+
     pub const ALL: [Self; 12] = [
         Self::SuperRes,
         Self::GovernorMode,
@@ -3300,7 +3557,6 @@ pub const SESSION_EVENT_CAPACITY: usize = 32;
 pub enum StudioPage {
     #[default]
     Deck,
-    StreamNet,
     MasteringGpu,
     AudioSync,
     CaptionsSkip,
@@ -3309,9 +3565,8 @@ pub enum StudioPage {
 
 #[allow(dead_code)]
 impl StudioPage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Deck,
-        Self::StreamNet,
         Self::MasteringGpu,
         Self::AudioSync,
         Self::CaptionsSkip,
@@ -3325,42 +3580,39 @@ impl StudioPage {
     pub const fn shortcut(self) -> char {
         match self {
             Self::Deck => '1',
-            Self::StreamNet => '2',
-            Self::MasteringGpu => '3',
-            Self::AudioSync => '4',
-            Self::CaptionsSkip => '5',
-            Self::LiveTelemetry => '6',
+            Self::MasteringGpu => '2',
+            Self::AudioSync => '3',
+            Self::CaptionsSkip => '4',
+            Self::LiveTelemetry => '5',
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Deck => "Deck",
-            Self::StreamNet => "Stream & Net",
-            Self::MasteringGpu => "Mastering & GPU",
+            Self::MasteringGpu => "Quality & GPU",
             Self::AudioSync => "Audio & EQ",
             Self::CaptionsSkip => "Ad-Block & Subs",
-            Self::LiveTelemetry => "Stream Health",
+            Self::LiveTelemetry => "Stream & Network",
         }
     }
 
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Deck => "Deck",
-            Self::StreamNet => "Stream",
-            Self::MasteringGpu => "Master",
+            Self::MasteringGpu => "Quality",
             Self::AudioSync => "AudioEQ",
             Self::CaptionsSkip => "Subs",
-            Self::LiveTelemetry => "Health",
+            Self::LiveTelemetry => "Network",
         }
     }
 
     pub const fn next(self) -> Self {
-        Self::ALL[(self.index() + 1) % 6]
+        Self::ALL[(self.index() + 1) % 5]
     }
 
     pub const fn prev(self) -> Self {
-        Self::ALL[(self.index() + 5) % 6]
+        Self::ALL[(self.index() + 4) % 5]
     }
 }
 
@@ -3370,36 +3622,52 @@ pub enum ContentProfile {
     Sports60p,
     Anime2x,
     CrispCode,
+    GamingFast,
+    PodcastChill,
+    HdrShowcase,
     CoolBattery,
 }
 
 #[allow(dead_code)]
 impl ContentProfile {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Cinema24p,
         Self::Sports60p,
         Self::Anime2x,
         Self::CrispCode,
+        Self::GamingFast,
+        Self::PodcastChill,
+        Self::HdrShowcase,
         Self::CoolBattery,
     ];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Cinema24p => "Cinema 24p (Reference 4K + Cadence)",
-            Self::Sports60p => "Sports 60p (VP9 + 120Hz Smooth)",
-            Self::Anime2x => "Anime 2x (Anime4K Line Restore)",
-            Self::CrispCode => "Crisp Code / Text (Light CAS)",
-            Self::CoolBattery => "Cool Battery (Zero Shaders)",
+            Self::Cinema24p => "Cinema & Movies",
+            Self::Sports60p => "Sports & 60fps Action",
+            Self::Anime2x => "Anime & Cartoons",
+            Self::CrispCode => "Tutorials, Code & Text",
+            Self::GamingFast => "Gaming & Fast Motion",
+            Self::PodcastChill => "Podcasts & Talking",
+            Self::HdrShowcase => "HDR Showcase",
+            Self::CoolBattery => "Battery Saver / Quiet",
         }
     }
 
     pub const fn short_label(self) -> &'static str {
+        self.label()
+    }
+
+    pub const fn description(self) -> &'static str {
         match self {
-            Self::Cinema24p => "Cinema 24p",
-            Self::Sports60p => "Sports 60p",
-            Self::Anime2x => "Anime 2x",
-            Self::CrispCode => "Crisp Code",
-            Self::CoolBattery => "Cool Battery",
+            Self::Cinema24p => "Smooth 24p motion, clean anti-banding & subtle film texture",
+            Self::Sports60p => "Fluid 60fps clarity, zero film grain & crisp fast motion",
+            Self::Anime2x => "Sharp line restoration on ≤1080p & clean flat color gradients",
+            Self::CrispCode => "Maximum text & UI sharpness with zero grain or blur",
+            Self::GamingFast => "Sharp detail, low latency & cool GPU headroom",
+            Self::PodcastChill => "Ultra-cool Eco graphics & silent fans for talk videos",
+            Self::HdrShowcase => "Balanced HDR tone-mapping, rich color & smooth shadows",
+            Self::CoolBattery => "Coolest possible playback, lowest RAM & maximum battery",
         }
     }
 }
@@ -3475,6 +3743,11 @@ pub struct StudioNavState {
     pub sub_lang_query: String,
     pub sub_lang_cursor: usize,
     pub sub_lang_scroll: usize,
+    pub eq_dropdown_open: bool,
+    pub eq_dropdown_cursor: usize,
+    pub profile_dropdown_open: bool,
+    pub profile_dropdown_cursor: usize,
+    pub active_profile: Option<ContentProfile>,
     pub sponsor_cursor: usize,
     pub sponsor_scroll: usize,
     pub captions_tab: Option<CaptionsTab>,
@@ -3645,6 +3918,10 @@ pub enum PlayOptionsHit {
     SetDefaultSubLang(&'static str),
     ToggleSubLangDropdown,
     CloseSubLangDropdown,
+    ToggleEqDropdown,
+    CloseEqDropdown,
+    ToggleProfileDropdown,
+    CloseProfileDropdown,
     PickSubLang(String),
     SubLangDropdownNoop,
     SetSubFont(&'static str),
@@ -3978,6 +4255,16 @@ pub fn confirm_quit_modal_rect(frame_area: Rect) -> Rect {
     clamped_centered_rect(frame_area, 4, 2, 72, 78, 10, 11)
 }
 
+/// Content-fitted centered bounding box for the first-launch Lite vs Pro mode picker.
+pub fn mode_picker_modal_rect(frame_area: Rect) -> Rect {
+    clamped_centered_rect(frame_area, 4, 2, 76, 94, 18, 24)
+}
+
+/// Content-fitted centered bounding box for the 2-step Video & Music Downloader modal.
+pub fn download_modal_rect(frame_area: Rect) -> Rect {
+    clamped_centered_rect(frame_area, 4, 2, 72, 84, 18, 22)
+}
+
 /// Exact bounds of active modal overlay so underlying native Kitty thumbnails aren't drawn over it.
 pub fn active_modal_rect(frame_area: Rect, overlay: ActiveOverlay) -> Option<Rect> {
     let (px, py) = match overlay {
@@ -3995,9 +4282,10 @@ pub fn active_modal_rect(frame_area: Rect, overlay: ActiveOverlay) -> Option<Rec
         ActiveOverlay::Calendar => (90, 84),
         ActiveOverlay::Remote => (64, 78),
         ActiveOverlay::Cast => (68, 60),
-        ActiveOverlay::Download => (68, 52),
+        ActiveOverlay::Download => return Some(download_modal_rect(frame_area)),
         ActiveOverlay::Update => (78, 74),
         ActiveOverlay::ConfirmQuit => return Some(confirm_quit_modal_rect(frame_area)),
+        ActiveOverlay::ModePicker => return Some(mode_picker_modal_rect(frame_area)),
     };
     Some(centered_rect(px, py, frame_area))
 }

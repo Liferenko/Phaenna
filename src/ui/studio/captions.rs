@@ -538,7 +538,7 @@ fn render_adblock_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
     push_pane_hit(hits, area, 1);
 }
 
-fn render_sub_lang_dropdown(frame: &mut Frame, anchor_pane: Rect, state: &mut AppState) {
+pub(crate) fn render_sub_lang_dropdown(frame: &mut Frame, anchor_pane: Rect, state: &mut AppState) {
     let theme = *state.base_theme();
     let green = Color::Rgb(52, 211, 153);
     let def_norm =

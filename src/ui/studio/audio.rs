@@ -2,7 +2,7 @@
 //! and Full-Width Interactive 10-Band Graphic Equalizer + 12 Sound Presets.
 
 use crate::config::{
-    dub_lang_label, AudioChannelMode, AudioEqPreset, DUB_LANGUAGES, EQ_BAND_LABELS,
+    dub_lang_label, AudioChannelMode, DUB_LANGUAGES, EQ_BAND_LABELS,
 };
 use crate::state::{AppState, PlayOptionsHit};
 use crate::ui::studio::widgets::{
@@ -21,8 +21,8 @@ pub fn render_audio_page(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if area.width < 32 || area.height < 14 {
         return;
     }
-    let top_h: u16 = if area.height >= 24 {
-        10
+    let top_h: u16 = if area.height >= 26 {
+        9
     } else if area.height >= 19 {
         8
     } else {
@@ -41,6 +41,10 @@ pub fn render_audio_page(frame: &mut Frame, area: Rect, state: &mut AppState) {
     render_tracks_and_spatial_pane(frame, top_cols[0], state);
     render_dub_and_loudnorm_pane(frame, top_cols[1], state);
     render_10band_equalizer_deck(frame, v_splits[1], state);
+
+    if state.studio.eq_dropdown_open {
+        crate::ui::studio::lite::render_eq_preset_dropdown(frame, area, state);
+    }
 }
 
 fn pill_style(active: bool, bg: Color, idle_fg: Color) -> Style {
@@ -445,7 +449,7 @@ fn render_10band_equalizer_deck(frame: &mut Frame, area: Rect, state: &mut AppSt
         preset.short_label().to_string()
     };
     let eq_title = format!(
-        " 10-Band Interactive Graphic Equalizer & Sound Presets [e] ({status_tag}) "
+        " 10-Band Interactive Graphic Equalizer ({status_tag}) "
     );
     let blk = section_block(&eq_title, focused, &theme);
     let inner = blk.inner(area);
@@ -454,77 +458,32 @@ fn render_10band_equalizer_deck(frame: &mut Frame, area: Rect, state: &mut AppSt
         return;
     }
 
-    let show_hint_row = inner.height >= 14;
-    let mut constraints = vec![
-        Constraint::Length(1), // 0: Preset pills row 1 (6 presets)
-        Constraint::Length(1), // 1: Preset pills row 2 (6 presets + Custom)
-        Constraint::Length(1), // 2: Bypass / Save / Reset / Preamp row
-        Constraint::Min(4),    // 3: 10-Band vertical interactive faders
-        Constraint::Length(1), // 4: Active DSP pipeline summary
-    ];
-    if show_hint_row {
-        constraints.push(Constraint::Length(1));
-    }
-
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(constraints)
+        .constraints([
+            Constraint::Length(1), // 0: Preset Dropdown + Tools + Preamp (single compact toolbar)
+            Constraint::Min(6),    // 1: Tall stretched 10-Band vertical interactive faders
+            Constraint::Length(1), // 2: Active DSP pipeline summary
+        ])
         .split(inner);
 
     let hits = &mut state.live_playback.play_hitboxes;
 
-    // Row 0: Presets 0..6
-    let p_row0: Vec<(String, Style, PlayOptionsHit)> = AudioEqPreset::PRESETS_12[0..6]
-        .iter()
-        .map(|&p| {
-            (
-                format!("[{}]", p.short_label()),
-                pill_style(!bypass && preset == p, theme.primary, theme.text_dim),
-                PlayOptionsHit::SelectAudioEq(p),
-            )
-        })
-        .collect();
-    render_inline_pills(
-        frame,
-        rows[0],
-        Some((
-            " Presets [e]:",
-            Style::default()
-                .fg(theme.secondary)
-                .add_modifier(Modifier::BOLD),
-        )),
-        &p_row0,
-        hits,
-    );
-
-    // Row 1: Presets 6..12 + [Custom]
-    let mut p_row1: Vec<(String, Style, PlayOptionsHit)> = AudioEqPreset::PRESETS_12[6..12]
-        .iter()
-        .map(|&p| {
-            (
-                format!("[{}]", p.short_label()),
-                pill_style(!bypass && preset == p, theme.accent, theme.text_dim),
-                PlayOptionsHit::SelectAudioEq(p),
-            )
-        })
-        .collect();
-    p_row1.push((
-        "[Custom*]".to_string(),
-        pill_style(!bypass && preset == AudioEqPreset::Custom, theme.secondary, theme.text_dim),
-        PlayOptionsHit::SelectAudioEq(AudioEqPreset::Custom),
-    ));
-    render_inline_pills(
-        frame,
-        rows[1],
-        Some(("            :", Style::default().fg(theme.text_dim))),
-        &p_row1,
-        hits,
-    );
-
-    // Row 2: Bypass / Save / Flat Reset / Preamp Trim
+    // Row 0: Preset Dropdown trigger + Bypass / Save / Reset / Preamp Trim
     let tool_pills = vec![
         (
-            if bypass { "[b Bypass: ON]" } else { "[b Bypass: OFF]" }.to_string(),
+            format!("[ {} ▾ ]", preset.label()),
+            Style::default()
+                .fg(if state.studio.eq_dropdown_open {
+                    Color::Rgb(52, 211, 153)
+                } else {
+                    Color::Rgb(56, 189, 248)
+                })
+                .add_modifier(Modifier::BOLD),
+            PlayOptionsHit::ToggleEqDropdown,
+        ),
+        (
+            if bypass { "[Bypass: ON]" } else { "[Bypass: OFF]" }.to_string(),
             pill_style(bypass, Color::Rgb(251, 191, 36), theme.text_dim),
             PlayOptionsHit::ToggleAudioEqBypass,
         ),
@@ -534,7 +493,7 @@ fn render_10band_equalizer_deck(frame: &mut Frame, area: Rect, state: &mut AppSt
             PlayOptionsHit::SaveCustomAudioEq,
         ),
         (
-            "[0 Flat 0dB]".to_string(),
+            "[Flat 0dB]".to_string(),
             Style::default().fg(theme.text_dim),
             PlayOptionsHit::ResetAudioEq,
         ),
@@ -561,14 +520,19 @@ fn render_10band_equalizer_deck(frame: &mut Frame, area: Rect, state: &mut AppSt
     ];
     render_inline_pills(
         frame,
-        rows[2],
-        Some((" Tools      :", Style::default().fg(theme.text_dim))),
+        rows[0],
+        Some((
+            " Preset:",
+            Style::default()
+                .fg(theme.secondary)
+                .add_modifier(Modifier::BOLD),
+        )),
         &tool_pills,
         hits,
     );
 
-    // Row 3: Interactive 10-Band Vertical Fader Console (31Hz .. 16kHz)
-    let eq_area = rows[3];
+    // Row 1: Stretched Interactive 10-Band Vertical Fader Console (31Hz .. 16kHz)
+    let eq_area = rows[1];
     let show_steppers = eq_area.height >= 6;
     let bar_h = eq_area
         .height
@@ -724,7 +688,7 @@ fn render_10band_equalizer_deck(frame: &mut Frame, area: Rect, state: &mut AppSt
         );
     }
 
-    // Row 4: Live DSP pipeline summary
+    // Row 2: Live DSP pipeline summary (no Keys: keybind footer so faders stretch tall!)
     let eq_nonzero = !bypass && bands.iter().any(|&b| b != 0);
     let pipe_desc = if !eq_nonzero && preamp == 0 && !hp_on && !loudnorm_on && spatial == AudioChannelMode::Stereo {
         "Pipeline: Bit-exact passthrough (Zero DSP overhead · All bands at 0dB)".to_string()
@@ -749,19 +713,9 @@ fn render_10band_equalizer_deck(frame: &mut Frame, area: Rect, state: &mut AppSt
     };
     frame.render_widget(
         Paragraph::new(Span::styled(
-            format!(" {}", truncate_words(&pipe_desc, rows[4].width.saturating_sub(1) as usize)),
+            format!(" {}", truncate_words(&pipe_desc, rows[2].width.saturating_sub(1) as usize)),
             Style::default().fg(theme.secondary),
         )),
-        rows[4],
+        rows[2],
     );
-
-    if show_hint_row && rows.len() > 5 {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                " Keys: [h/l] Select Band  [j/k] Gain ±1dB (or Click Meter/+/-)  [e] Cycle Preset  [b] Bypass  [0] Flat",
-                Style::default().fg(theme.text_dim),
-            )),
-            rows[5],
-        );
-    }
 }

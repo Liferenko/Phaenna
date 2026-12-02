@@ -261,43 +261,59 @@ pub fn render_detail_screen(frame: &mut Frame, state: &mut AppState, modal_rect:
 
     render_header_bar(frame, rows[0], state, &video, &pal, now_unix);
 
-    // Aspect-locked left column matching a 16:9 thumbnail (`~3.55 * inner_rows + 2`)
-    let art_inner_h = ((rows[1].height as f32 * 0.25).round() as u16).clamp(5, 8);
-    let art_outer_h = (art_inner_h + 2).min(rows[1].height.saturating_sub(14).max(6));
-    let left_w = ((art_inner_h as f32 * 3.55).round() as u16 + 2)
-        .clamp(30, 38)
-        .min((rows[1].width * 29 / 100).max(28));
-
-    if rows[1].width >= 104 {
-        let remaining_w = rows[1].width.saturating_sub(left_w);
-        let synopsis_w = ((remaining_w as u32 * 35 / 100) as u16).clamp(28, 42);
+    if state.is_lite_mode() {
+        // Lite Mode: clean 2-column layout (no Synopsis, Up Next, or Playback & Mastering).
+        // Left column gets a generous 16:9 thumbnail + Sentiment + Chapters; Right gets full-height Comments.
+        let left_w = ((rows[1].width as u32 * 38 / 100) as u16).clamp(34, 52);
+        let max_art_h = rows[1].height.saturating_sub(12).clamp(6, 14);
+        let ideal_art_inner_h = (((left_w.saturating_sub(2)) as f32) / 3.55).round() as u16;
+        let art_outer_h = (ideal_art_inner_h.clamp(6, 12) + 2).min(max_art_h);
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(left_w),
-                Constraint::Length(synopsis_w),
-                Constraint::Min(38),
-            ])
+            .constraints([Constraint::Length(left_w), Constraint::Min(36)])
             .split(rows[1]);
 
         render_left_column(frame, cols[0], state, &video, &pal, art_outer_h, now_unix, modal_rect);
-        render_center_column(frame, cols[1], state, &video, &pal);
-        render_comments_panel(frame, cols[2], state, &video, &pal, modal_rect);
+        render_comments_panel(frame, cols[1], state, &video, &pal, modal_rect);
     } else {
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(left_w), Constraint::Min(32)])
-            .split(rows[1]);
+        // Aspect-locked left column matching a 16:9 thumbnail (`~3.55 * inner_rows + 2`)
+        let art_inner_h = ((rows[1].height as f32 * 0.25).round() as u16).clamp(5, 8);
+        let art_outer_h = (art_inner_h + 2).min(rows[1].height.saturating_sub(14).max(6));
+        let left_w = ((art_inner_h as f32 * 3.55).round() as u16 + 2)
+            .clamp(30, 38)
+            .min((rows[1].width * 29 / 100).max(28));
 
-        render_left_column(frame, cols[0], state, &video, &pal, art_outer_h, now_unix, modal_rect);
+        if rows[1].width >= 104 {
+            let remaining_w = rows[1].width.saturating_sub(left_w);
+            let synopsis_w = ((remaining_w as u32 * 35 / 100) as u16).clamp(28, 42);
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(left_w),
+                    Constraint::Length(synopsis_w),
+                    Constraint::Min(38),
+                ])
+                .split(rows[1]);
 
-        let right_stack = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
-            .split(cols[1]);
+            render_left_column(frame, cols[0], state, &video, &pal, art_outer_h, now_unix, modal_rect);
+            render_center_column(frame, cols[1], state, &video, &pal);
+            render_comments_panel(frame, cols[2], state, &video, &pal, modal_rect);
+        } else {
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(left_w), Constraint::Min(32)])
+                .split(rows[1]);
 
-        render_synopsis_panel(frame, right_stack[0], state, &video, &pal);
-        render_comments_panel(frame, right_stack[1], state, &video, &pal, modal_rect);
+            render_left_column(frame, cols[0], state, &video, &pal, art_outer_h, now_unix, modal_rect);
+
+            let right_stack = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
+                .split(cols[1]);
+
+            render_synopsis_panel(frame, right_stack[0], state, &video, &pal);
+            render_comments_panel(frame, right_stack[1], state, &video, &pal, modal_rect);
+        }
     }
 
     if show_np {
@@ -349,6 +365,7 @@ fn render_header_bar(
     let pane_label = match state.detail_focus_pane {
         1 => "FOCUS: CHAPTERS",
         2 => "FOCUS: COMMENTS",
+        _ if state.is_lite_mode() => "FOCUS: COMMENTS",
         _ => "FOCUS: SYNOPSIS",
     };
 
@@ -379,9 +396,6 @@ fn render_header_bar(
         .collect::<Vec<_>>()
         .join(" · ");
     let mut right_badges_len = meta_tail.chars().count();
-    if state.is_in_continue_watching(&video.id) {
-        right_badges_len += 11;
-    }
     if state.offline_paths.contains_key(&video.id) {
         right_badges_len += 10;
     }
@@ -452,14 +466,6 @@ fn render_header_bar(
         row1_spans.push(Span::styled(
             format!("  {meta_tail}"),
             Style::default().fg(pal.text_dim),
-        ));
-    }
-    if state.is_in_continue_watching(&video.id) {
-        row1_spans.push(Span::styled(
-            "  [IN QUEUE]",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
         ));
     }
     if state.offline_paths.contains_key(&video.id) {
@@ -612,20 +618,20 @@ fn render_left_column(
     now_unix: i64,
     modal_rect: Option<Rect>,
 ) {
-    let show_creator = area.height >= 30;
+    let show_creator = !state.is_lite_mode() && area.height >= 30;
     let left_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints(if show_creator {
             vec![
                 Constraint::Length(art_outer_h),
                 Constraint::Length(4),
-                Constraint::Length(8),
+                Constraint::Length(6),
                 Constraint::Min(7),
             ]
         } else {
             vec![
                 Constraint::Length(art_outer_h),
-                Constraint::Length(7),
+                Constraint::Length(6),
                 Constraint::Min(7),
             ]
         })
@@ -817,10 +823,7 @@ fn render_engagement_card(
         Span::styled(pct_badge, Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
     ]);
 
-    let views_str = video.compact_views(true).unwrap_or_else(|| "Views loading".into());
-    let age_str = video
-        .compact_age(now_unix, true)
-        .unwrap_or_else(|| "Age unknown".into());
+    let _ = now_unix;
     let resume_str = state
         .progress_map
         .get(&video.id)
@@ -832,54 +835,38 @@ fn render_engagement_card(
             };
             format!("Resume {} ({}%)", format_duration_secs(*p as u64), pct)
         })
-        .unwrap_or_else(|| "Unwatched · 00:00".to_string());
+        .unwrap_or_else(|| "Unwatched".to_string());
 
     let total_dur = video.duration.unwrap_or(600) as f64;
     let sb_bar = render_sponsor_timeline_line(state, total_dur, stats_inner.width as usize);
     let sb_label = if state.detail_sponsor_segments.is_empty() {
-        "SB Clean (0 segments)".to_string()
+        "SponsorBlock: Clean".to_string()
     } else {
         format!(
-            "SB: {} segs ({})",
+            "SponsorBlock: {} segs ({})",
             state.detail_sponsor_segments.len(),
             state.config.sponsorblock_mode.label()
         )
     };
-    let thread_total = state.detail_comments.len();
-    let total_replies: usize = state
-        .detail_comments
-        .iter()
-        .map(|c| (c.reply_count as usize).max(c.replies.len()))
-        .sum();
-    let talk_line = format!("Talk   : {thread_total} threads · {total_replies} replies");
 
-    let stat_lines = vec![
+    let mut stat_lines = vec![
         vote_row,
         build_sentiment_gauge(like_pct, stats_inner.width as usize, pal),
         Line::from(vec![
-            Span::styled("Reach  : ", Style::default().fg(pal.text_dim)),
+            Span::styled("Status : ", Style::default().fg(pal.text_dim)),
             Span::styled(
-                truncate_word_boundary(&format!("{views_str} · {age_str}"), (stats_inner.width as usize).saturating_sub(9)),
-                Style::default().fg(pal.text),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("Runtime: ", Style::default().fg(pal.text_dim)),
-            Span::styled(
-                truncate_word_boundary(&format!("{} · {}", video.display_duration(), resume_str), (stats_inner.width as usize).saturating_sub(9)),
+                truncate_word_boundary(&resume_str, (stats_inner.width as usize).saturating_sub(9)),
                 Style::default().fg(pal.primary),
             ),
         ]),
-        sb_bar,
         Line::from(Span::styled(
             truncate_word_boundary(&sb_label, stats_inner.width as usize),
             Style::default().fg(pal.text_dim),
         )),
-        Line::from(Span::styled(
-            truncate_word_boundary(&talk_line, stats_inner.width as usize),
-            Style::default().fg(pal.secondary),
-        )),
     ];
+    if !state.detail_sponsor_segments.is_empty() {
+        stat_lines.push(sb_bar);
+    }
     frame.render_widget(Paragraph::new(stat_lines), stats_inner);
 }
 
@@ -1450,9 +1437,9 @@ fn render_comments_panel(
             " New Comment (Enter Post · Esc Cancel) ".to_string()
         }
     } else if state.auth_vault.active_account().is_some() {
-        " [m] Comment · [r] Reply · [t] Translate ".to_string()
+        " Write a Comment ".to_string()
     } else {
-        " [m] Comment · [r] Reply · [t] Translate (Local save) ".to_string()
+        " Write a Comment (Local save) ".to_string()
     };
     let comp_blk = Block::default()
         .title(Span::styled(

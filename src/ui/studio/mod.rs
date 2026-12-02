@@ -4,9 +4,9 @@
 pub mod audio;
 pub mod captions;
 pub mod deck;
+pub mod lite;
 pub mod mastering;
 pub mod shell;
-pub mod stream;
 pub mod telemetry;
 pub mod widgets;
 
@@ -23,12 +23,15 @@ use ratatui::{
 pub use widgets::format_hms;
 
 pub fn render_studio_modal(frame: &mut Frame, state: &mut AppState) {
+    if state.is_lite_mode() {
+        lite::render_lite_studio_modal(frame, state);
+        return;
+    }
     let Some(canvas) = shell::render_studio_shell(frame, state) else {
         return;
     };
     match state.studio.page {
         StudioPage::Deck => deck::render_deck_page(frame, canvas, state),
-        StudioPage::StreamNet => stream::render_stream_page(frame, canvas, state),
         StudioPage::MasteringGpu => mastering::render_mastering_page(frame, canvas, state),
         StudioPage::AudioSync => audio::render_audio_page(frame, canvas, state),
         StudioPage::CaptionsSkip => captions::render_captions_page(frame, canvas, state),
@@ -335,8 +338,7 @@ mod tests {
 
         let expected_markers = [
             (StudioPage::Deck, "Picture Equalizer, Presets & Geometry"),
-            (StudioPage::StreamNet, "Resolved Bitrate Ladder vs Throughput"),
-            (StudioPage::MasteringGpu, "Active GPU Signal-Flow Pipeline"),
+            (StudioPage::MasteringGpu, "Quality, Mode & Enhancement"),
             (StudioPage::AudioSync, "10-Band Interactive Graphic Equalizer"),
             (StudioPage::CaptionsSkip, "Ad & Sponsor Skipper"),
             (StudioPage::LiveTelemetry, "Live Connection Speed"),
@@ -375,7 +377,7 @@ mod tests {
         let qual = estimate_mastering_impact(&cfg);
 
         assert!(eco.gpu_pct < bal.gpu_pct && bal.gpu_pct < qual.gpu_pct);
-        assert!(eco.ram_mb < bal.ram_mb && bal.ram_mb < qual.ram_mb);
+        assert!(eco.ram_mb < bal.ram_mb && bal.ram_mb <= qual.ram_mb);
         assert!(eco.thermal_pct <= bal.thermal_pct && bal.thermal_pct < qual.thermal_pct);
 
         let mut st = AppState::new(Config::default());
@@ -477,16 +479,12 @@ mod tests {
         use crate::db::cache::{VideoChapter, VideoItem};
         let pages_with_markers = [
             (
-                StudioPage::StreamNet,
-                vec!["Codec [C]:", "FPS Cap :", "Data Est :", "Audio:", "Auth Vault", "[Refresh Ladder (r)]"],
-            ),
-            (
                 StudioPage::MasteringGpu,
-                vec!["Profiles:", "[Cinema 24p]", "Chain (", "Thermal Verdict:", "Inspector [5K 2x Upscale]", "Use <=1080p for cool 4K streams.", "Flags:", "Delta vs BAL:"],
+                vec!["Target Resolution", "Mode:", "Profile:", "Resource & Thermal Budget", "Picture Enhancement", "1080p Upscaling", "Auto Cool Guard"],
             ),
             (
                 StudioPage::AudioSync,
-                vec!["Presets [e]:", "31Hz", "16kHz", "[Cinema]", "[Rock]", "[EDM]", "Preamp:", "Spatial:"],
+                vec!["Preset:", "31Hz", "16kHz", "Preamp:", "Spatial:"],
             ),
             (
                 StudioPage::CaptionsSkip,
@@ -494,7 +492,7 @@ mod tests {
             ),
             (
                 StudioPage::LiveTelemetry,
-                vec!["Connection Health", "Buffer Cushion", "Playback Quality", "Live Connection Speed", "Live Stream Controls", "Recent Activity"],
+                vec!["Connection Health", "Buffer Cushion", "Playback Quality", "Live Connection Speed", "Network Protection & Buffer", "Recent Activity"],
             ),
         ];
 

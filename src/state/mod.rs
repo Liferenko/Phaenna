@@ -1350,6 +1350,7 @@ impl TerminalVideoLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalVideoMenuAction {
     TogglePlay,
+    SwitchEngine,
     SetLayout(TerminalVideoLayout),
     SizePreset(u16),
     Shrink,
@@ -1385,6 +1386,18 @@ pub struct TerminalVideoBoxState {
     /// True when keyboard focus is on the Terminal Video Box (playback keys active); false when browsing Phaenna.
     pub focused: bool,
     pub is_kitty: bool,
+    /// True when rendering via Engine B (100% GPU borderless `mpv` window synced to viewport rect).
+    pub is_gpu_overlay: bool,
+    /// PID of the active GPU Split Overlay `mpv` process for compositor geometry sync.
+    pub player_pid: Option<u32>,
+    /// Last synced viewport rect for GPU Split Overlay (avoids redundant compositor IPC calls).
+    pub last_overlay_rect: Option<Rect>,
+    /// Last synced visibility state (`Some(true)` = shown, `Some(false)` = hidden for modal/menu).
+    pub last_overlay_visible: Option<bool>,
+    /// Debounce timestamp for divider-drag GPU overlay resizes.
+    pub last_overlay_sync: Option<std::time::Instant>,
+    /// Abort handle for any in-flight GPU Split Overlay compositor sync task (prevents out-of-order drags & modal pop-back).
+    pub overlay_sync_abort: Option<tokio::task::AbortHandle>,
     pub video_id: String,
     pub title: String,
     pub engine_badge: String,
@@ -1433,6 +1446,12 @@ impl Default for TerminalVideoBoxState {
             started_at: None,
             focused: false,
             is_kitty: false,
+            is_gpu_overlay: false,
+            player_pid: None,
+            last_overlay_rect: None,
+            last_overlay_visible: None,
+            last_overlay_sync: None,
+            overlay_sync_abort: None,
             video_id: String::new(),
             title: String::new(),
             engine_badge: String::new(),
@@ -1471,6 +1490,9 @@ impl TerminalVideoBoxState {
         if let Some(old) = self.reader_abort.take() {
             old.abort();
         }
+        if let Some(old) = self.overlay_sync_abort.take() {
+            old.abort();
+        }
         let fresh_slot =
             std::sync::Arc::new(crate::services::terminal_video::LatestVideoSlot::new());
         self.frame_slot = fresh_slot.clone();
@@ -1479,6 +1501,11 @@ impl TerminalVideoBoxState {
         self.started_at = Some(std::time::Instant::now());
         self.focused = true;
         self.is_kitty = is_kitty;
+        self.is_gpu_overlay = false;
+        self.player_pid = None;
+        self.last_overlay_rect = None;
+        self.last_overlay_visible = None;
+        self.last_overlay_sync = None;
         self.video_id = video.id.clone();
         self.title = video.title.clone();
         self.last_video = Some(video);
@@ -1491,8 +1518,55 @@ impl TerminalVideoBoxState {
         fresh_slot
     }
 
+    /// Start a new Engine B (100% GPU Split Overlay) session synced to Phaenna's Split Screen / Floating viewport.
+    pub fn start_gpu_overlay_session(
+        &mut self,
+        session_id: u64,
+        video: crate::db::cache::VideoItem,
+        player_pid: Option<u32>,
+        engine_badge: String,
+    ) {
+        if let Some(old) = self.reader_abort.take() {
+            old.abort();
+        }
+        if let Some(old) = self.overlay_sync_abort.take() {
+            old.abort();
+        }
+        self.frame_slot =
+            std::sync::Arc::new(crate::services::terminal_video::LatestVideoSlot::new());
+        self.active = true;
+        self.session_id = session_id;
+        self.started_at = Some(std::time::Instant::now());
+        self.focused = true;
+        self.is_kitty = false;
+        self.is_gpu_overlay = true;
+        // GPU Split Overlay is strictly Split Screen (Right or Bottom) — Floating is handled by PiP (`p`).
+        if !self.layout.is_split() {
+            self.layout = TerminalVideoLayout::SplitRight;
+        }
+        self.player_pid = player_pid;
+        self.last_overlay_rect = None;
+        self.last_overlay_visible = None;
+        self.last_overlay_sync = None;
+        self.video_id = video.id.clone();
+        self.title = video.title.clone();
+        self.last_video = Some(video);
+        self.engine_badge = engine_badge;
+        self.dragging_move = None;
+        self.dragging_resize = false;
+        self.dragging_divider = false;
+        self.context_menu = None;
+        self.last_kitty_emitted_seq = 0;
+    }
+
     pub fn attach_reader(&mut self, abort: tokio::task::AbortHandle) {
         if let Some(old) = self.reader_abort.replace(abort) {
+            old.abort();
+        }
+    }
+
+    pub fn replace_overlay_sync(&mut self, abort: tokio::task::AbortHandle) {
+        if let Some(old) = self.overlay_sync_abort.replace(abort) {
             old.abort();
         }
     }
@@ -1501,12 +1575,20 @@ impl TerminalVideoBoxState {
         if let Some(old) = self.reader_abort.take() {
             old.abort();
         }
+        if let Some(old) = self.overlay_sync_abort.take() {
+            old.abort();
+        }
         self.frame_slot =
             std::sync::Arc::new(crate::services::terminal_video::LatestVideoSlot::new());
         self.active = false;
         self.session_id = 0;
         self.started_at = None;
         self.focused = false;
+        self.is_gpu_overlay = false;
+        self.player_pid = None;
+        self.last_overlay_rect = None;
+        self.last_overlay_visible = None;
+        self.last_overlay_sync = None;
         self.dragging_move = None;
         self.dragging_resize = false;
         self.dragging_divider = false;
@@ -2051,6 +2133,10 @@ pub struct AppState {
     pub update_modal_scroll: u16,
     pub update_modal_tab_hitboxes: [Option<Rect>; 2],
     pub update_modal_close_hitbox: Option<Rect>,
+    /// Active showcase preview slide index (`0..3`) in the Update Modal's Update Info tab.
+    pub update_modal_preview_idx: usize,
+    /// Clickable gallery pager hitboxes: `[Prev, Slide 1, Slide 2, Slide 3, Next]`.
+    pub update_modal_preview_hitboxes: [Option<Rect>; 5],
     pub settings_hitboxes: Vec<(Rect, SettingsHit)>,
     pub settings_dropdown: Option<SettingsDropdownState>,
     pub login_hitboxes: Vec<(Rect, LoginHit)>,
@@ -2304,6 +2390,8 @@ impl AppState {
             update_modal_scroll: 0,
             update_modal_tab_hitboxes: [None, None],
             update_modal_close_hitbox: None,
+            update_modal_preview_idx: 0,
+            update_modal_preview_hitboxes: [None; 5],
             settings_hitboxes: Vec::new(),
             settings_dropdown: None,
             login_hitboxes: Vec::new(),

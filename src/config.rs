@@ -2158,16 +2158,18 @@ pub enum VideoDisplayMode {
     #[default]
     NativeWindow,
     TerminalBoxAuto,
+    GpuSplitOverlay,
     TerminalBoxRetro,
     TerminalBoxHalfblock,
 }
 
 #[allow(dead_code)]
 impl VideoDisplayMode {
-    pub const fn all() -> [Self; 4] {
+    pub const fn all() -> [Self; 5] {
         [
             Self::NativeWindow,
             Self::TerminalBoxAuto,
+            Self::GpuSplitOverlay,
             Self::TerminalBoxRetro,
             Self::TerminalBoxHalfblock,
         ]
@@ -2177,6 +2179,7 @@ impl VideoDisplayMode {
         match self {
             Self::NativeWindow => "Native Window",
             Self::TerminalBoxAuto => "Terminal Box",
+            Self::GpuSplitOverlay => "GPU Split Overlay",
             Self::TerminalBoxRetro => "Retro Term Box",
             Self::TerminalBoxHalfblock => "Half-Block Box",
         }
@@ -2190,10 +2193,15 @@ impl VideoDisplayMode {
         !matches!(self, Self::NativeWindow)
     }
 
+    pub const fn is_gpu_overlay(self) -> bool {
+        matches!(self, Self::GpuSplitOverlay)
+    }
+
     pub const fn next(self) -> Self {
         match self {
             Self::NativeWindow => Self::TerminalBoxAuto,
-            Self::TerminalBoxAuto => Self::TerminalBoxRetro,
+            Self::TerminalBoxAuto => Self::GpuSplitOverlay,
+            Self::GpuSplitOverlay => Self::TerminalBoxRetro,
             Self::TerminalBoxRetro => Self::TerminalBoxHalfblock,
             Self::TerminalBoxHalfblock => Self::NativeWindow,
         }

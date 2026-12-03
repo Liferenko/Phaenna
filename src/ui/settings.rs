@@ -628,9 +628,24 @@ pub fn dropdown_options_for_action(
         }
         HubActionId::VideoDisplayMode => {
             use crate::config::VideoDisplayMode;
+            let gpu_desc = match crate::services::pip::detect_linux_pip_backend() {
+                crate::services::pip::LinuxPipBackend::Hyprland => {
+                    "100% GPU borderless mpv synced to pane (Hyprland)"
+                }
+                crate::services::pip::LinuxPipBackend::Sway => {
+                    "100% GPU borderless mpv synced to pane (Sway)"
+                }
+                crate::services::pip::LinuxPipBackend::X11OrNative => {
+                    "Hyprland/Sway only -> uses Terminal Box here"
+                }
+                crate::services::pip::LinuxPipBackend::UnsupportedWayland(_) => {
+                    "Unsupported on this Wayland -> uses Terminal Box"
+                }
+            };
             let modes = [
                 (VideoDisplayMode::NativeWindow, "Native Window", "External GPU mpv window (up to 4K)"),
-                (VideoDisplayMode::TerminalBoxAuto, "Terminal Box", "Crisp Kitty or Half-Block inside TUI"),
+                (VideoDisplayMode::TerminalBoxAuto, "Terminal Box", "Pane-matched Kitty SHM or Half-Block"),
+                (VideoDisplayMode::GpuSplitOverlay, "GPU Split Overlay", gpu_desc),
                 (VideoDisplayMode::TerminalBoxRetro, "Retro Term Box", "Mid 240px pixel-art inside TUI"),
                 (VideoDisplayMode::TerminalBoxHalfblock, "Half-Block Box", "Universal truecolor block video"),
             ];

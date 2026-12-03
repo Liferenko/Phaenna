@@ -26,8 +26,12 @@ const WHATS_NEW_V2_1_DETAIL_JPG: &[u8] =
     include_bytes!("../../assets/whats_new_v2_1_preview.jpg");
 const WHATS_NEW_V2_1_HOME_JPG: &[u8] =
     include_bytes!("../../assets/whats_new_v2_1_preview_2.jpg");
+const WHATS_NEW_V2_1_GPU_JPG: &[u8] =
+    include_bytes!("../../assets/whats_new_v2_1_preview_3.jpg");
 
-/// Render release notes alongside two stacked v2.1.0 Split Screen showcase previews when the
+pub const UPDATE_MODAL_PREVIEW_COUNT: usize = 3;
+
+/// Render release notes alongside a single large interactive 1/2/3 preview gallery when the
 /// modal is wide enough; gracefully falls back to full-width notes on compact terminals.
 fn render_notes_with_previews(
     frame: &mut Frame,
@@ -37,13 +41,15 @@ fn render_notes_with_previews(
     accent: Color,
     state: &mut AppState,
 ) {
+    state.update_modal_preview_hitboxes = [None; 5];
+
     if area.width >= 88 && area.height >= 14 {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Percentage(55),
+                Constraint::Percentage(50),
                 Constraint::Length(1),
-                Constraint::Percentage(45),
+                Constraint::Percentage(50),
             ])
             .split(area);
 
@@ -54,42 +60,91 @@ fn render_notes_with_previews(
             cols[0],
         );
 
-        let previews = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(cols[2]);
-
-        let cards: [(&str, &str, &'static [u8], Rect); 2] = [
+        let slides: [(&str, &str, &'static [u8]); UPDATE_MODAL_PREVIEW_COUNT] = [
             (
-                " Preview · Detail Split Screen ",
+                " Preview 1/3 · Detail Split Screen ",
                 "__whats_new_v2_1_detail__",
                 WHATS_NEW_V2_1_DETAIL_JPG,
-                previews[0],
             ),
             (
-                " Preview · Home Split Screen ",
+                " Preview 2/3 · Home Split Screen ",
                 "__whats_new_v2_1_home__",
                 WHATS_NEW_V2_1_HOME_JPG,
-                previews[1],
+            ),
+            (
+                " Preview 3/3 · 100% GPU Split Overlay ",
+                "__whats_new_v2_1_gpu__",
+                WHATS_NEW_V2_1_GPU_JPG,
             ),
         ];
 
-        for (title, cache_id, bytes, card_area) in cards {
-            let block = Block::default()
-                .title(Span::styled(
-                    title,
-                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                ))
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Color::Rgb(85, 95, 118)))
-                .style(Style::default().bg(Color::Reset));
-            let img_area = block.inner(card_area);
-            frame.render_widget(block, card_area);
-            crate::ui::components::cover::render_embedded_image_preview(
-                frame, img_area, cache_id, bytes, state,
-            );
+        let idx = state.update_modal_preview_idx % slides.len();
+        let (title, cache_id, bytes) = slides[idx];
+
+        let right_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(8), Constraint::Length(2)])
+            .split(cols[2]);
+
+        let block = Block::default()
+            .title(Span::styled(
+                title,
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Color::Rgb(85, 95, 118)))
+            .style(Style::default().bg(Color::Reset));
+        let img_area = block.inner(right_chunks[0]);
+        frame.render_widget(block, right_chunks[0]);
+        crate::ui::components::cover::render_embedded_image_preview(
+            frame, img_area, cache_id, bytes, state,
+        );
+
+        // Interactive gallery pager:  [ ◀ ]   [1]   [2]   [3]   [ ▶ ]
+        let pager_area = right_chunks[1];
+        let prev_lbl = " ◀ ";
+        let next_lbl = " ▶ ";
+        let num_lbls: [&str; 3] = [
+            if idx == 0 { "[1]" } else { " 1 " },
+            if idx == 1 { "[2]" } else { " 2 " },
+            if idx == 2 { "[3]" } else { " 3 " },
+        ];
+        let gap: u16 = 2;
+        let parts: [&str; 5] = [prev_lbl, num_lbls[0], num_lbls[1], num_lbls[2], next_lbl];
+        let total_w: u16 = parts
+            .iter()
+            .map(|s| s.chars().count() as u16)
+            .sum::<u16>()
+            + gap * 4;
+        let mut cx = pager_area.x + pager_area.width.saturating_sub(total_w) / 2;
+        let py = pager_area.y;
+        let mut spans: Vec<Span<'static>> = Vec::with_capacity(9);
+        for (i, lbl) in parts.iter().enumerate() {
+            let w = lbl.chars().count() as u16;
+            state.update_modal_preview_hitboxes[i] = Some(Rect::new(cx, py, w, 1));
+            cx = cx.saturating_add(w + gap);
+            let style = match i {
+                0 | 4 => Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                n if n - 1 == idx => Style::default().fg(EMERALD).add_modifier(Modifier::BOLD),
+                _ => Style::default().fg(Color::Rgb(150, 155, 175)),
+            };
+            spans.push(Span::styled((*lbl).to_string(), style));
+            if i < 4 {
+                spans.push(Span::raw("  "));
+            }
         }
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(spans),
+                Line::from(Span::styled(
+                    "Press 1 / 2 / 3 or ← / → to flip previews",
+                    Style::default().fg(Color::Rgb(130, 138, 160)),
+                )),
+            ])
+            .alignment(Alignment::Center),
+            pager_area,
+        );
     } else {
         frame.render_widget(
             Paragraph::new(notes_lines)
@@ -211,14 +266,14 @@ fn render_tab_bar(
     hitboxes: &mut [Option<Rect>; 2],
 ) {
     let t0_label = if active_tab == 0 {
-        " [1 · Update Info] "
+        " [ Update Info ] "
     } else {
-        "  1 · Update Info  "
+        "   Update Info   "
     };
     let t1_label = if active_tab == 1 {
-        " [2 · Shoutouts] "
+        " [ Shoutouts ] "
     } else {
-        "  2 · Shoutouts  "
+        "   Shoutouts   "
     };
     let t0_style = if active_tab == 0 {
         Style::default().fg(EMERALD).add_modifier(Modifier::BOLD)
@@ -272,6 +327,7 @@ fn render_continue_button(
 pub fn render_update_modal(frame: &mut Frame, state: &mut AppState) {
     state.update_modal_tab_hitboxes = [None, None];
     state.update_modal_close_hitbox = None;
+    state.update_modal_preview_hitboxes = [None; 5];
     let active_tab = state.update_modal_tab % 2;
     let scroll = state.update_modal_scroll;
     let theme = state.base_theme();

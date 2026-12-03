@@ -269,7 +269,7 @@ pub enum TerminalBoxVo {
     Off,
     /// Crisp or Retro-Mid RGB24 frames via `mpv --vo=kitty` piped over stdout (isolated Kitty ID).
     /// When `use_shm` is true (Linux/macOS local sessions), uses POSIX shared memory (`t=s`)
-    /// for native 720p/1080p @ 30fps sharpness with ~2 KB/s pipe overhead.
+    /// with pane-matched resolution for crisp 30fps playback.
     Kitty {
         width: u32,
         height: u32,
@@ -278,6 +278,8 @@ pub enum TerminalBoxVo {
     },
     /// Universal truecolor half-block (`▄`) frames via `mpv --vo=tct` piped over stdout.
     Tct { cols: u16, rows: u16, fps: u8 },
+    /// True 100% GPU borderless `mpv --vo=gpu-next` window pinned to Phaenna's Split Screen viewport.
+    GpuOverlay,
 }
 
 impl TerminalBoxVo {
@@ -285,8 +287,16 @@ impl TerminalBoxVo {
         !matches!(self, Self::Off)
     }
 
+    pub const fn is_piped_terminal(self) -> bool {
+        matches!(self, Self::Kitty { .. } | Self::Tct { .. })
+    }
+
     pub const fn is_kitty(self) -> bool {
         matches!(self, Self::Kitty { .. })
+    }
+
+    pub const fn is_gpu_overlay(self) -> bool {
+        matches!(self, Self::GpuOverlay)
     }
 }
 
@@ -2553,7 +2563,8 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
     let hwdec_val = eff_master.hwdec.effective_mpv_value();
     let dev = crate::services::platform::detect_device_profile();
     let caps = crate::services::platform::detect_player_capabilities();
-    let is_terminal_box = !opts.audio_headless && opts.terminal_box.is_active();
+    let is_terminal_box = !opts.audio_headless && opts.terminal_box.is_piped_terminal();
+    let is_gpu_overlay = !opts.audio_headless && opts.terminal_box.is_gpu_overlay();
     let mut flags = if opts.audio_headless {
         vec![
             "cache=yes".to_string(),
@@ -2615,7 +2626,7 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
                 f.push(format!("vo-tct-height={}", rows.max(12)));
                 f.push(format!("vf=fps={}", fps.clamp(12, 24)));
             }
-            TerminalBoxVo::Off => {}
+            TerminalBoxVo::Off | TerminalBoxVo::GpuOverlay => {}
         }
         if opts.quality_format.starts_with("bestaudio") {
             f.push("vid=no".to_string());
@@ -2632,6 +2643,15 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             "audio-stream-silence=yes".to_string(),
             format!("force-media-title={}", opts.title),
         ];
+        if is_gpu_overlay {
+            f.push("border=no".to_string());
+            f.push("ontop=yes".to_string());
+            f.push("keepaspect=yes".to_string());
+            f.push("keepaspect-window=no".to_string());
+            f.push("auto-window-resize=no".to_string());
+            f.push("osc=no".to_string());
+            f.push("osd-bar=no".to_string());
+        }
         if opts.quality_format.starts_with("bestaudio") {
             f.push("vid=no".to_string());
         }
@@ -3061,7 +3081,7 @@ pub fn build_mpv_args(opts: &PlayOptions) -> Vec<String> {
             "--idle=yes".to_string(),
             "--force-window=no".to_string(),
         ]
-    } else if opts.terminal_box.is_active() {
+    } else if opts.terminal_box.is_piped_terminal() {
         vec![
             "--idle=yes".to_string(),
             "--no-input-terminal".to_string(),

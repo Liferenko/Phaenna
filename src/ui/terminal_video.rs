@@ -67,14 +67,21 @@ fn fmt_mmss(secs: f64) -> String {
 pub fn terminal_video_menu_items(
     paused: bool,
     layout: TerminalVideoLayout,
+    is_gpu_overlay: bool,
 ) -> Vec<(&'static str, TerminalVideoMenuAction)> {
     let play_lbl = if paused {
         "▶  Resume Playback"
     } else {
         "⏸  Pause Playback"
     };
+    let engine_lbl = if is_gpu_overlay {
+        "▣  Switch to Terminal Box"
+    } else {
+        "◈  Switch to GPU Overlay"
+    };
     let mut items = vec![
         (play_lbl, TerminalVideoMenuAction::TogglePlay),
+        (engine_lbl, TerminalVideoMenuAction::SwitchEngine),
         (
             if layout == TerminalVideoLayout::SplitRight {
                 "●  Split Screen (Right)"
@@ -91,17 +98,22 @@ pub fn terminal_video_menu_items(
             },
             TerminalVideoMenuAction::SetLayout(TerminalVideoLayout::SplitBottom),
         ),
-        (
+    ];
+
+    // Floating mode is only for Terminal Video Box; GPU Split Overlay is Split Right / Bottom only
+    // (users already have native PiP via `p` for floating GPU windows).
+    if !is_gpu_overlay {
+        items.push((
             if layout == TerminalVideoLayout::Floating {
                 "●  Floating Video Box"
             } else {
                 "   Floating Video Box"
             },
             TerminalVideoMenuAction::SetLayout(TerminalVideoLayout::Floating),
-        ),
-    ];
+        ));
+    }
 
-    if layout.is_split() {
+    if layout.is_split() || is_gpu_overlay {
         items.push(("   Split Width: Small (34%)", TerminalVideoMenuAction::SizePreset(34)));
         items.push(("   Split Width: Balanced (48%)", TerminalVideoMenuAction::SizePreset(48)));
         items.push(("   Split Width: Wide (62%)", TerminalVideoMenuAction::SizePreset(62)));
@@ -346,29 +358,48 @@ pub fn render_terminal_video_box(
     let menu_open = state.terminal_video.context_menu.is_some();
     state.terminal_video.viewport_rect = if menu_open { None } else { Some(viewport) };
 
-    match state.terminal_video.frame_slot.snapshot() {
-        Some(TerminalVideoFrame::Tct(ref tct)) => {
-            frame.render_widget(TctVideoWidget { frame: tct }, viewport);
-        }
-        Some(TerminalVideoFrame::Kitty(_)) => {
-            // Kitty frame is flushed atomically inside BeginSynchronizedUpdate..EndSynchronizedUpdate
-            // into `viewport`; space outside `viewport` remains 100% transparent!
-        }
-        None => {
-            let status_txt = if state.live_playback.paused_for_cache {
-                "Buffering stream..."
-            } else {
-                "Loading video into Terminal Box..."
-            };
-            let cy = raw_viewport.y + raw_viewport.height / 2;
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    status_txt,
-                    Style::default().fg(theme.text_dim),
-                )))
-                .alignment(Alignment::Center),
-                Rect::new(raw_viewport.x, cy, raw_viewport.width, 1),
-            );
+    if state.terminal_video.is_gpu_overlay {
+        let status_txt = if menu_open {
+            "GPU Overlay Paused for Menu"
+        } else if state.live_playback.paused_for_cache {
+            "GPU Overlay · Buffering stream..."
+        } else {
+            "GPU Split Overlay (100% GPU)"
+        };
+        let cy = raw_viewport.y + raw_viewport.height / 2;
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                status_txt,
+                Style::default().fg(theme.text_dim),
+            )))
+            .alignment(Alignment::Center),
+            Rect::new(raw_viewport.x, cy, raw_viewport.width, 1),
+        );
+    } else {
+        match state.terminal_video.frame_slot.snapshot() {
+            Some(TerminalVideoFrame::Tct(ref tct)) => {
+                frame.render_widget(TctVideoWidget { frame: tct }, viewport);
+            }
+            Some(TerminalVideoFrame::Kitty(_)) => {
+                // Kitty frame is flushed atomically inside BeginSynchronizedUpdate..EndSynchronizedUpdate
+                // into `viewport`; space outside `viewport` remains 100% transparent!
+            }
+            None => {
+                let status_txt = if state.live_playback.paused_for_cache {
+                    "Buffering stream..."
+                } else {
+                    "Loading video into Terminal Box..."
+                };
+                let cy = raw_viewport.y + raw_viewport.height / 2;
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        status_txt,
+                        Style::default().fg(theme.text_dim),
+                    )))
+                    .alignment(Alignment::Center),
+                    Rect::new(raw_viewport.x, cy, raw_viewport.width, 1),
+                );
+            }
         }
     }
 
@@ -516,7 +547,11 @@ pub fn render_terminal_video_context_menu(frame: &mut Frame, state: &mut AppStat
     let Some(ref menu) = state.terminal_video.context_menu else {
         return;
     };
-    let items = terminal_video_menu_items(state.live_playback.paused, state.terminal_video.layout);
+    let items = terminal_video_menu_items(
+        state.live_playback.paused,
+        state.terminal_video.layout,
+        state.terminal_video.is_gpu_overlay,
+    );
     let menu_w: u16 = 34;
     let menu_h: u16 = (items.len() as u16 + 2).min(frame.area().height.saturating_sub(2));
     let max_x = frame.area().width.saturating_sub(menu_w);
@@ -652,7 +687,14 @@ mod tests {
         let buf2 = terminal.backend().buffer();
         // Divider cell must also be transparent (Color::Reset)
         assert_eq!(buf2[(split.1.x, split.1.y)].bg, Color::Reset);
-        let items = terminal_video_menu_items(false, TerminalVideoLayout::SplitRight);
+        let items = terminal_video_menu_items(false, TerminalVideoLayout::SplitRight, false);
         assert!(!items.iter().any(|(lbl, _)| lbl.contains("Pop Out")));
+        assert!(items.iter().any(|(lbl, act)| {
+            *act == TerminalVideoMenuAction::SwitchEngine && lbl.contains("GPU Overlay")
+        }));
+        let gpu_items = terminal_video_menu_items(false, TerminalVideoLayout::SplitRight, true);
+        assert!(gpu_items.iter().any(|(lbl, act)| {
+            *act == TerminalVideoMenuAction::SwitchEngine && lbl.contains("Terminal Box")
+        }));
     }
 }

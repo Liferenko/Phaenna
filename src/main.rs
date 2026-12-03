@@ -689,6 +689,46 @@ async fn main() -> anyhow::Result<()> {
                 state.terminal_video.last_kitty_emitted_seq = 0;
             }
 
+            // Engine B: Keep borderless GPU `mpv` window synced to Phaenna's Split Screen viewport
+            // and auto-hide whenever a TUI modal or Right-Click Menu opens.
+            if state.terminal_video.active && state.terminal_video.is_gpu_overlay {
+                let desired_vp = state.terminal_video.viewport_rect;
+                let desired_vis = desired_vp.is_some();
+                let vis_changed = state.terminal_video.last_overlay_visible != Some(desired_vis);
+                let rect_changed = state.terminal_video.last_overlay_rect != desired_vp;
+                // Debounce 25ms ONLY while actively dragging the divider; fire immediately on release!
+                let drag_ready = !state.terminal_video.dragging_divider
+                    || state
+                        .terminal_video
+                        .last_overlay_sync
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(25));
+                if vis_changed || (rect_changed && drag_ready) {
+                    state.terminal_video.last_overlay_rect = desired_vp;
+                    state.terminal_video.last_overlay_visible = Some(desired_vis);
+                    state.terminal_video.last_overlay_sync = Some(Instant::now());
+                    let backend = crate::services::pip::detect_linux_pip_backend();
+                    match backend {
+                        crate::services::pip::LinuxPipBackend::Hyprland
+                        | crate::services::pip::LinuxPipBackend::Sway => {
+                            let pid = state.terminal_video.player_pid;
+                            let fa = terminal
+                                .size()
+                                .map(|s| ratatui::layout::Rect::new(0, 0, s.width, s.height))
+                                .unwrap_or_else(|_| ratatui::layout::Rect::new(0, 0, 160, 48));
+                            let handle = tokio::spawn(async move {
+                                let _ = crate::services::pip::sync_gpu_overlay_window(
+                                    pid, fa, desired_vp, false,
+                                )
+                                .await;
+                            });
+                            state.terminal_video.replace_overlay_sync(handle.abort_handle());
+                        }
+                        crate::services::pip::LinuxPipBackend::X11OrNative
+                        | crate::services::pip::LinuxPipBackend::UnsupportedWayland(_) => {}
+                    }
+                }
+            }
+
             let _ = execute!(out_handle, EndSynchronizedUpdate);
             needs_redraw = false;
         }
@@ -4081,25 +4121,49 @@ fn can_use_kitty_shm() -> bool {
     }
 }
 
+fn compute_pane_matched_kitty_res(pane_px: Option<(u32, u32)>, term_px_w: u32) -> (u32, u32, &'static str) {
+    let raw_w = pane_px
+        .map(|(pw, _)| pw)
+        .filter(|&pw| pw >= 320)
+        .unwrap_or_else(|| if term_px_w >= 1600 { 1280 } else { 960 });
+    // Snap width up to a multiple of 16 in [640..=1920] and derive exact 16:9 height (multiple of 2)
+    // so CPU YUV->RGB scaling never wastes cycles encoding pixels larger than the split pane!
+    let w = (((raw_w + 15) / 16) * 16).clamp(640, 1920);
+    let h = ((((w * 9) / 16) + 1) & !1).clamp(360, 1080);
+    let badge = if h >= 900 {
+        "1080p"
+    } else if h >= 600 {
+        "720p"
+    } else {
+        "480p"
+    };
+    (w, h, badge)
+}
+
 fn resolve_terminal_box_vo(
     mode: crate::config::VideoDisplayMode,
     picker_is_kitty: bool,
     has_mpv_vo_kitty: bool,
     has_mpv_vo_tct: bool,
     term_px_w: u32,
+    pane_px: Option<(u32, u32)>,
+    gpu_overlay_supported: bool,
 ) -> (TerminalBoxVo, &'static str) {
     use crate::config::VideoDisplayMode;
     let use_shm = can_use_kitty_shm();
-    match mode {
+    let effective_mode = if mode == VideoDisplayMode::GpuSplitOverlay && !gpu_overlay_supported {
+        VideoDisplayMode::TerminalBoxAuto
+    } else {
+        mode
+    };
+    match effective_mode {
         VideoDisplayMode::NativeWindow => (TerminalBoxVo::Off, ""),
+        VideoDisplayMode::GpuSplitOverlay => (TerminalBoxVo::GpuOverlay, "GPU"),
         VideoDisplayMode::TerminalBoxAuto => {
             if picker_is_kitty && has_mpv_vo_kitty {
                 let (w, h, fps, badge) = if use_shm {
-                    if term_px_w >= 1600 {
-                        (1920, 1080, 30, "1080p")
-                    } else {
-                        (1280, 720, 30, "720p")
-                    }
+                    let (pw, ph, b) = compute_pane_matched_kitty_res(pane_px, term_px_w);
+                    (pw, ph, 30, b)
                 } else {
                     (854, 480, 24, "480p")
                 };
@@ -4349,15 +4413,66 @@ async fn start_nonblocking_playback_with_live_opts(
         .picker
         .as_ref()
         .is_some_and(|p| p.protocol_type == ProtocolType::Kitty);
-    let cell_w = state
+    let font_size = state
         .picker
         .as_ref()
-        .map(|p| p.font_size.0.max(6) as u32)
-        .unwrap_or(10);
-    let term_cols = crossterm::terminal::size()
-        .map(|(w, _)| w as u32)
-        .unwrap_or(160);
-    let term_px_w = term_cols.saturating_mul(cell_w);
+        .map(|p| (p.font_size.0.max(6), p.font_size.1.max(12)))
+        .unwrap_or((10, 20));
+    let (term_cols, term_rows) = crossterm::terminal::size().unwrap_or((160, 48));
+    let term_rect = ratatui::layout::Rect::new(0, 0, term_cols, term_rows);
+    let term_px_w = (term_cols as u32).saturating_mul(font_size.0 as u32);
+    // Estimate the actual video viewport pixel size so Kitty SHM decodes/scales at exact pane sharpness
+    let est_pane_px = {
+        let mut probe = state.terminal_video.layout;
+        if probe == crate::state::TerminalVideoLayout::Floating
+            && state.terminal_video.width_pct >= 90
+        {
+            Some((term_px_w.min(1920), 1080))
+        } else {
+            let box_w_cells = if probe.is_split() {
+                match probe {
+                    crate::state::TerminalVideoLayout::SplitRight => {
+                        ((term_cols as u32 * state.terminal_video.split_pct as u32) / 100)
+                            .saturating_sub(2)
+                    }
+                    crate::state::TerminalVideoLayout::SplitBottom => {
+                        let pane_h = ((term_rows as u32 * state.terminal_video.split_pct as u32)
+                            / 100)
+                            .saturating_sub(3);
+                        let ph_px = pane_h.saturating_mul(font_size.1 as u32);
+                        ((ph_px * 16) / 9) / (font_size.0 as u32).max(1)
+                    }
+                    crate::state::TerminalVideoLayout::Floating => term_cols as u32 / 2,
+                }
+            } else {
+                ((term_cols as u32 * state.terminal_video.width_pct as u32) / 100)
+                    .saturating_sub(2)
+            };
+            let _ = &mut probe;
+            let pw = box_w_cells.saturating_mul(font_size.0 as u32);
+            let ph = (pw * 9) / 16;
+            Some((pw, ph))
+        }
+    };
+    let pip_backend = crate::services::pip::detect_linux_pip_backend();
+    let gpu_overlay_supported = matches!(
+        pip_backend,
+        crate::services::pip::LinuxPipBackend::Hyprland
+            | crate::services::pip::LinuxPipBackend::Sway
+    );
+    if !force_audio_headless
+        && !force_audio_radio
+        && state.config.video_display_mode == crate::config::VideoDisplayMode::GpuSplitOverlay
+        && !gpu_overlay_supported
+    {
+        let msg = match pip_backend {
+            crate::services::pip::LinuxPipBackend::UnsupportedWayland(ref de) => {
+                format!("GPU Split Overlay unsupported on {de} -> using Terminal Box")
+            }
+            _ => "GPU Split Overlay requires Hyprland/Sway -> using Terminal Box".to_string(),
+        };
+        state.show_toast(msg);
+    }
     let deps = cached_dependencies();
     let (terminal_box_vo, terminal_box_badge) = if force_audio_headless || force_audio_radio {
         (TerminalBoxVo::Off, "")
@@ -4368,6 +4483,8 @@ async fn start_nonblocking_playback_with_live_opts(
             deps.has_mpv_vo_kitty,
             deps.has_mpv_vo_tct,
             term_px_w,
+            est_pane_px,
+            gpu_overlay_supported,
         )
     };
     let effective_ytdl_format = match terminal_box_vo {
@@ -4379,11 +4496,23 @@ async fn start_nonblocking_playback_with_live_opts(
                 eff_master.codec_priority,
             )
         }
-        TerminalBoxVo::Kitty { width, .. } if width >= 1920 && eff_quality != Quality::AudioOnly => {
+        TerminalBoxVo::Kitty { height, .. } if height > 720 && eff_quality != Quality::AudioOnly => {
             // Honor user's quality choice up to 1080p for native 1080p SHM sharpness
             let cap_q = match eff_quality {
                 Quality::P360 | Quality::P480 | Quality::P720 | Quality::P1080 => eff_quality,
                 _ => Quality::P1080,
+            };
+            cap_q.ytdl_format_with_dub_and_codec(
+                state.config.dub_preference,
+                &state.config.dub_lang,
+                false,
+                eff_master.codec_priority,
+            )
+        }
+        TerminalBoxVo::Kitty { height, .. } if height <= 480 && eff_quality != Quality::AudioOnly => {
+            let cap_q = match eff_quality {
+                Quality::P360 | Quality::P480 => eff_quality,
+                _ => Quality::P480,
             };
             cap_q.ytdl_format_with_dub_and_codec(
                 state.config.dub_preference,
@@ -4412,6 +4541,7 @@ async fn start_nonblocking_playback_with_live_opts(
                 eff_master.codec_priority,
             )
         }
+        // NativeWindow & GpuSplitOverlay both get full user-selected quality (up to 4K HDR)
         _ => ytdl_format,
     };
 
@@ -4547,9 +4677,50 @@ async fn start_nonblocking_playback_with_live_opts(
             let stderr_pipe = child.stderr.take();
             let watch_pid = player_pid;
 
-            // In Terminal Box mode, create a brand-new isolated LatestVideoSlot & session_id FIRST
+            // In Terminal Box / GPU Split Overlay mode, initialize the isolated session FIRST
             // so a closing previous session can NEVER poison or prematurely close this video box.
-            let watch_stdout = if is_terminal_box {
+            let watch_stdout = if opts.terminal_box.is_gpu_overlay() {
+                state.active_session_id = session_id;
+                state.terminal_video.start_gpu_overlay_session(
+                    session_id,
+                    video.clone(),
+                    player_pid,
+                    terminal_box_badge.to_string(),
+                );
+                // Immediately compute initial viewport & snap borderless GPU mpv into it on map
+                let init_box = state
+                    .terminal_video
+                    .compute_split_areas(term_rect)
+                    .map(|(_, _, vid)| vid)
+                    .or_else(|| state.terminal_video.compute_rect(term_rect, font_size));
+                if let Some(br) = init_box {
+                    let inner_vp = ratatui::layout::Rect::new(
+                        br.x.saturating_add(1),
+                        br.y.saturating_add(1),
+                        br.width.saturating_sub(2),
+                        br.height.saturating_sub(3),
+                    );
+                    let init_vp = if state.terminal_video.layout.is_split() {
+                        crate::ui::components::cover::fit_centered_rect(inner_vp, 16, 9, font_size)
+                    } else {
+                        inner_vp
+                    };
+                    state.terminal_video.last_overlay_rect = Some(init_vp);
+                    state.terminal_video.last_overlay_visible = Some(true);
+                    state.terminal_video.last_overlay_sync = Some(Instant::now());
+                    let handle = tokio::spawn(async move {
+                        let _ = crate::services::pip::sync_gpu_overlay_window(
+                            player_pid,
+                            term_rect,
+                            Some(init_vp),
+                            true,
+                        )
+                        .await;
+                    });
+                    state.terminal_video.replace_overlay_sync(handle.abort_handle());
+                }
+                stdout_pipe
+            } else if opts.terminal_box.is_piped_terminal() {
                 state.active_session_id = session_id;
                 let fresh_slot = state.terminal_video.start_session(
                     session_id,
@@ -11032,7 +11203,11 @@ async fn handle_mouse_event(
                         menu.hitboxes.iter().find(|(r, _)| in_rect(*r)).copied()
                     {
                         state.terminal_video.context_menu = None;
-                        execute_terminal_video_menu_action(act, state);
+                        if act == crate::state::TerminalVideoMenuAction::SwitchEngine {
+                            switch_terminal_video_engine(state, pool, tx, client).await;
+                        } else {
+                            execute_terminal_video_menu_action(act, state);
+                        }
                         return true;
                     }
                     state.terminal_video.context_menu = None;
@@ -12249,6 +12424,26 @@ async fn handle_mouse_event(
                         }
                         return true;
                     }
+                    // Interactive 1 / 2 / 3 preview gallery pager clicks: [◀, 1, 2, 3, ▶]
+                    if state.update_modal_tab == 0 {
+                        let count = crate::ui::update_modal::UPDATE_MODAL_PREVIEW_COUNT;
+                        for (hb_idx, hb) in state.update_modal_preview_hitboxes.iter().enumerate() {
+                            if hb.is_some_and(in_rect) {
+                                let next_idx = match hb_idx {
+                                    0 => (state.update_modal_preview_idx + count - 1) % count,
+                                    1 => 0,
+                                    2 => 1,
+                                    3 => 2,
+                                    _ => (state.update_modal_preview_idx + 1) % count,
+                                };
+                                if next_idx != state.update_modal_preview_idx {
+                                    state.update_modal_preview_idx = next_idx;
+                                    state.kitty_flush_needed = true;
+                                }
+                                return true;
+                            }
+                        }
+                    }
                     if state.update_modal_close_hitbox.is_some_and(in_rect) {
                         state.close_update_modal();
                         return true;
@@ -13154,7 +13349,11 @@ async fn handle_key_event(
             KeyCode::Enter => {
                 if let Some((_, act)) = menu.hitboxes.get(menu.cursor).copied() {
                     state.terminal_video.context_menu = None;
-                    execute_terminal_video_menu_action(act, state);
+                    if act == crate::state::TerminalVideoMenuAction::SwitchEngine {
+                        switch_terminal_video_engine(state, pool, tx, client).await;
+                    } else {
+                        execute_terminal_video_menu_action(act, state);
+                    }
                 }
             }
             _ => {}
@@ -15650,26 +15849,33 @@ async fn handle_overlay_key(
             }
         }
         ActiveOverlay::Update => {
-            if matches!(code, KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right) {
+            if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
                 state.update_modal_tab = (state.update_modal_tab + 1) % 2;
                 state.update_modal_scroll = 0;
                 state.kitty_flush_needed = true;
                 return;
             }
-            if code == KeyCode::Char('1') {
-                if state.update_modal_tab != 0 {
-                    state.update_modal_tab = 0;
-                    state.update_modal_scroll = 0;
-                    state.kitty_flush_needed = true;
+            if state.update_modal_tab == 0 {
+                let count = crate::ui::update_modal::UPDATE_MODAL_PREVIEW_COUNT;
+                let target_preview = match code {
+                    KeyCode::Char('1') => Some(0),
+                    KeyCode::Char('2') => Some(1),
+                    KeyCode::Char('3') => Some(2),
+                    KeyCode::Left => Some((state.update_modal_preview_idx + count - 1) % count),
+                    KeyCode::Right => Some((state.update_modal_preview_idx + 1) % count),
+                    _ => None,
+                };
+                if let Some(next_idx) = target_preview {
+                    if next_idx != state.update_modal_preview_idx {
+                        state.update_modal_preview_idx = next_idx;
+                        state.kitty_flush_needed = true;
+                    }
+                    return;
                 }
-                return;
-            }
-            if code == KeyCode::Char('2') {
-                if state.update_modal_tab != 1 {
-                    state.update_modal_tab = 1;
-                    state.update_modal_scroll = 0;
-                    state.kitty_flush_needed = true;
-                }
+            } else if matches!(code, KeyCode::Left | KeyCode::Right) {
+                state.update_modal_tab = (state.update_modal_tab + 1) % 2;
+                state.update_modal_scroll = 0;
+                state.kitty_flush_needed = true;
                 return;
             }
             match code {
@@ -16428,6 +16634,43 @@ async fn handle_login_overlay_key(
     }
 }
 
+async fn switch_terminal_video_engine(
+    state: &mut AppState,
+    pool: &SqlitePool,
+    tx: &mpsc::Sender<AppMessage>,
+    client: &reqwest::Client,
+) {
+    let Some(vid) = state.terminal_video.last_video.clone() else {
+        return;
+    };
+    let resume_pos = if state.active_playback_pos > 1.0 {
+        Some(state.active_playback_pos)
+    } else {
+        None
+    };
+    let next_mode = if state.terminal_video.is_gpu_overlay {
+        crate::config::VideoDisplayMode::TerminalBoxAuto
+    } else {
+        crate::config::VideoDisplayMode::GpuSplitOverlay
+    };
+    state.config.video_display_mode = next_mode;
+    let _ = state.config.save();
+    state.kitty_flush_needed = true;
+    state.show_toast(format!("Switching to {}...", next_mode.label()));
+    start_nonblocking_playback_with_live_opts(
+        &vid,
+        resume_pos,
+        false,
+        false,
+        false,
+        state,
+        pool,
+        tx,
+        client,
+    )
+    .await;
+}
+
 fn execute_terminal_video_menu_action(
     act: crate::state::TerminalVideoMenuAction,
     state: &mut AppState,
@@ -16440,6 +16683,7 @@ fn execute_terminal_video_menu_action(
             }
             state.kitty_flush_needed = true;
         }
+        TerminalVideoMenuAction::SwitchEngine => {}
         TerminalVideoMenuAction::SetLayout(layout) => {
             state.terminal_video.layout = layout;
             state.terminal_video.custom_size = None;

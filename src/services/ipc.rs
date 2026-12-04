@@ -74,6 +74,7 @@ pub struct IpcMonitorConfig {
     pub sponsorblock_fetch: Option<(reqwest::Client, SponsorBlockMode, bool)>,
     pub sponsor_osd_toast: bool,
     pub youtube_tracking: Option<(reqwest::Client, GoogleAccountSession)>,
+    pub mpv_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +243,7 @@ pub enum PlayerCommand {
     SetMotionMode(MotionMode),
     SetPictureProp { prop: &'static str, value: i64 },
     SetSharpness(i64),
+    SetFusedSharpness(i64),
     ApplyPictureGrade(PictureGrade),
     ResetPicture,
     FrameStep,
@@ -256,6 +258,22 @@ pub enum PlayerCommand {
         battery_pct: Option<u8>,
         thermal_tier: u8,
         temp_c: Option<f32>,
+        mpv_cpu_pct: Option<f32>,
+        mpv_rss_mb: Option<u32>,
+        heatpipe_watts: Option<f32>,
+    },
+    SyncHudPresets {
+        pic_preset: String,
+        audio_preset: String,
+        shader_preset: String,
+        perf_badge: String,
+        mode_lbl: String,
+        profile_lbl: String,
+        scaler_lbl: String,
+        deband_lbl: String,
+        pic_bypass: bool,
+        ui_mode: String,
+        sub_lbl: String,
     },
     SetAbLoopPoint { is_b: bool, pos_secs: Option<f64> },
     ClearAbLoop,
@@ -325,6 +343,8 @@ fn mastering_ipc_commands(
         json!({"command": ["set_property", "hwdec", eff.hwdec.effective_mpv_value()]}).to_string(),
         json!({"command": ["set_property", "dscale", "hermite"]}).to_string(),
         json!({"command": ["script-message", "phaenna-set-governor", eff.governor_mode.mpv_opt_value()]}).to_string(),
+        json!({"command": ["script-message", "phaenna-set-deband", if eff.deband != DebandTier::Off { "1" } else { "0" }]}).to_string(),
+        json!({"command": ["script-message", "phaenna-set-hdr-peak", if eff.hdr_compute_peak { "1" } else { "0" }]}).to_string(),
     ];
 
     if perf == PerformanceMode::Efficient {
@@ -498,6 +518,13 @@ impl PlayerCommand {
                 let s = ((*val).clamp(-50, 50) as f64 / 50.0 * 100.0).round() / 100.0;
                 vec![json!({"command": ["set_property", "sharpen", s]}).to_string()]
             }
+            Self::SetFusedSharpness(val) => {
+                let eq_s = (((*val).clamp(-50, 50) as f64 / 50.0) * 0.55).clamp(-0.50, 0.55);
+                vec![json!({
+                    "command": ["script-message", "phaenna-set-eq-sharp", format!("{eq_s:.2}"), val.to_string()]
+                })
+                .to_string()]
+            }
             Self::ApplyPictureGrade(grade) => {
                 let g = grade.clamped();
                 let sharpen = ((g.sharpness as f64 / 50.0) * 100.0).round() / 100.0;
@@ -582,13 +609,51 @@ impl PlayerCommand {
                 battery_pct,
                 thermal_tier,
                 temp_c,
+                mpv_cpu_pct,
+                mpv_rss_mb,
+                heatpipe_watts,
             } => {
                 let batt_s = if *on_battery { "1" } else { "0" };
                 let pct_s = battery_pct.map(|p| p.to_string()).unwrap_or_default();
                 let tier_s = thermal_tier.to_string();
                 let temp_s = temp_c.map(|c| format!("{c:.1}")).unwrap_or_default();
+                let cpu_s = mpv_cpu_pct.map(|c| format!("{c:.1}")).unwrap_or_default();
+                let rss_s = mpv_rss_mb.map(|m| m.to_string()).unwrap_or_default();
+                let watts_s = heatpipe_watts.map(|w| format!("{w:.1}")).unwrap_or_default();
                 vec![json!({
-                    "command": ["script-message", "phaenna-host-thermal", batt_s, pct_s, tier_s, temp_s]
+                    "command": ["script-message", "phaenna-host-thermal", batt_s, pct_s, tier_s, temp_s, cpu_s, rss_s, watts_s]
+                })
+                .to_string()]
+            }
+            Self::SyncHudPresets {
+                pic_preset,
+                audio_preset,
+                shader_preset,
+                perf_badge,
+                mode_lbl,
+                profile_lbl,
+                scaler_lbl,
+                deband_lbl,
+                pic_bypass,
+                ui_mode,
+                sub_lbl,
+            } => {
+                vec![json!({
+                    "command": [
+                        "script-message",
+                        "phaenna-set-presets",
+                        pic_preset,
+                        audio_preset,
+                        shader_preset,
+                        perf_badge,
+                        scaler_lbl,
+                        deband_lbl,
+                        if *pic_bypass { "1" } else { "0" },
+                        mode_lbl,
+                        profile_lbl,
+                        ui_mode,
+                        sub_lbl
+                    ]
                 })
                 .to_string()]
             }
@@ -1249,18 +1314,26 @@ pub fn spawn_mpv_ipc_monitor(config: IpcMonitorConfig) {
             }
         }
 
-        let mut thermal_interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        let mut thermal_interval = tokio::time::interval(std::time::Duration::from_secs(3));
         thermal_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut proc_sampler = crate::services::platform::ProcessResourceSampler::new();
 
         loop {
             tokio::select! {
                 _ = thermal_interval.tick() => {
                     let snap = crate::services::platform::poll_host_power_thermal().await;
+                    let proc_res = match config.mpv_pid {
+                        Some(pid) => proc_sampler.sample(pid).await,
+                        None => crate::services::platform::ProcessResourceSnapshot::default(),
+                    };
                     let cmd = PlayerCommand::SetThermalHint {
                         on_battery: snap.on_battery,
                         battery_pct: snap.battery_pct,
                         thermal_tier: snap.effective_thermal_tier(),
                         temp_c: snap.temp_celsius,
+                        mpv_cpu_pct: proc_res.cpu_pct,
+                        mpv_rss_mb: proc_res.rss_mb,
+                        heatpipe_watts: snap.heatpipe_watts,
                     };
                     for raw in cmd.to_mpv_json_commands() {
                         let line = format!("{raw}\n");
@@ -1825,6 +1898,48 @@ mod tests {
         assert!(sw_audio.iter().any(|c| c.contains("\"start\",\"none\"")));
         assert!(sw_audio.iter().any(|c| c.contains("\"pause\",false")));
         assert!(sw_audio.iter().any(|c| c.contains("\"loadfile\",")));
+
+        let thermal_cmds = PlayerCommand::SetThermalHint {
+            on_battery: false,
+            battery_pct: Some(80),
+            thermal_tier: 0,
+            temp_c: Some(41.5),
+            mpv_cpu_pct: Some(23.4),
+            mpv_rss_mb: Some(312),
+            heatpipe_watts: Some(7.2),
+        }
+        .to_mpv_json_commands();
+        assert_eq!(thermal_cmds.len(), 1);
+        assert!(thermal_cmds[0].contains("phaenna-host-thermal"));
+        assert!(thermal_cmds[0].contains("\"41.5\""));
+        assert!(thermal_cmds[0].contains("\"23.4\""));
+        assert!(thermal_cmds[0].contains("\"312\""));
+        assert!(thermal_cmds[0].contains("\"7.2\""));
+
+        let fused_sh = PlayerCommand::SetFusedSharpness(16).to_mpv_json_commands();
+        assert!(fused_sh[0].contains("phaenna-set-eq-sharp"));
+
+        let preset_cmds = PlayerCommand::SyncHudPresets {
+            pic_preset: "Studio Crisp".into(),
+            audio_preset: "Bass Boost".into(),
+            shader_preset: "Reference 4K".into(),
+            perf_badge: "MAN".into(),
+            mode_lbl: "Custom".into(),
+            profile_lbl: "Gaming & Fast Motion".into(),
+            scaler_lbl: "Spline36".into(),
+            deband_lbl: "OFF".into(),
+            pic_bypass: false,
+            ui_mode: "savage".into(),
+            sub_lbl: "English".into(),
+        }
+        .to_mpv_json_commands();
+        assert_eq!(preset_cmds.len(), 1);
+        assert!(preset_cmds[0].contains("phaenna-set-presets"));
+        assert!(preset_cmds[0].contains("Studio Crisp"));
+        assert!(preset_cmds[0].contains("Bass Boost"));
+        assert!(preset_cmds[0].contains("Gaming & Fast Motion"));
+        assert!(preset_cmds[0].contains("savage"));
+        assert!(preset_cmds[0].contains("English"));
 
         assert!(matches!(
             parse_live_ipc_event(r#"{"event":"property-change","id":24,"name":"estimated-vf-fps","data":59.94}"#),

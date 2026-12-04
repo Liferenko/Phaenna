@@ -1679,8 +1679,14 @@ impl Default for AnalysisConfig {
 pub enum PicturePreset {
     #[default]
     Neutral,
+    NaturalEnhance,
     Cinema,
     OledPunch,
+    HdrPop,
+    AnimeVivid,
+    StudioCrisp,
+    WarmFilm,
+    ShadowBoost,
     Daylight,
     NightWarm,
     NoirBw,
@@ -1689,10 +1695,31 @@ pub enum PicturePreset {
 
 #[allow(dead_code)]
 impl PicturePreset {
-    pub const ALL: [Self; 7] = [
+    pub const PRESETS_12: [Self; 12] = [
         Self::Neutral,
+        Self::NaturalEnhance,
         Self::Cinema,
         Self::OledPunch,
+        Self::HdrPop,
+        Self::AnimeVivid,
+        Self::StudioCrisp,
+        Self::WarmFilm,
+        Self::ShadowBoost,
+        Self::Daylight,
+        Self::NightWarm,
+        Self::NoirBw,
+    ];
+
+    pub const ALL: [Self; 13] = [
+        Self::Neutral,
+        Self::NaturalEnhance,
+        Self::Cinema,
+        Self::OledPunch,
+        Self::HdrPop,
+        Self::AnimeVivid,
+        Self::StudioCrisp,
+        Self::WarmFilm,
+        Self::ShadowBoost,
         Self::Daylight,
         Self::NightWarm,
         Self::NoirBw,
@@ -1702,8 +1729,14 @@ impl PicturePreset {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Neutral => "Neutral",
+            Self::NaturalEnhance => "Natural Enhance",
             Self::Cinema => "Cinema",
             Self::OledPunch => "OLED Punch",
+            Self::HdrPop => "HDR Pop",
+            Self::AnimeVivid => "Anime Vivid",
+            Self::StudioCrisp => "Studio Crisp",
+            Self::WarmFilm => "Warm 35mm Film",
+            Self::ShadowBoost => "Shadow Boost",
             Self::Daylight => "Daylight",
             Self::NightWarm => "Night Warm",
             Self::NoirBw => "Noir B&W",
@@ -1714,8 +1747,14 @@ impl PicturePreset {
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Neutral => "Neutral",
+            Self::NaturalEnhance => "Natural+",
             Self::Cinema => "Cinema",
             Self::OledPunch => "OLED",
+            Self::HdrPop => "HDR Pop",
+            Self::AnimeVivid => "Anime",
+            Self::StudioCrisp => "Crisp",
+            Self::WarmFilm => "35mm",
+            Self::ShadowBoost => "Shadow+",
             Self::Daylight => "Daylight",
             Self::NightWarm => "Night",
             Self::NoirBw => "Noir",
@@ -1726,8 +1765,14 @@ impl PicturePreset {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Neutral => "Reference creator output (all sliders zeroed)",
+            Self::NaturalEnhance => "Subtle everyday clarity, gentle contrast & lifelike tones",
             Self::Cinema => "Filmic contrast curve + subtle highlight roll-off",
             Self::OledPunch => "Deepened true blacks + vibrant color punch for OLED",
+            Self::HdrPop => "Expanded perceived dynamic range & crisp highlights",
+            Self::AnimeVivid => "Rich cel-color vibrancy & crisp line-art definition",
+            Self::StudioCrisp => "Neutral tone + sharp text/UI clarity for tutorials & code",
+            Self::WarmFilm => "Cozy 35mm golden warmth with gentle shadow roll-off",
+            Self::ShadowBoost => "Lifts crushed dark scenes without clipping bright whites",
             Self::Daylight => "Shadow & gamma lift for bright daytime rooms",
             Self::NightWarm => "Low-glare darkened whites + warm late-night tint",
             Self::NoirBw => "High-contrast monochrome cinema (-100% saturation)",
@@ -1737,9 +1782,15 @@ impl PicturePreset {
 
     pub const fn next(self) -> Self {
         match self {
-            Self::Neutral => Self::Cinema,
+            Self::Neutral => Self::NaturalEnhance,
+            Self::NaturalEnhance => Self::Cinema,
             Self::Cinema => Self::OledPunch,
-            Self::OledPunch => Self::Daylight,
+            Self::OledPunch => Self::HdrPop,
+            Self::HdrPop => Self::AnimeVivid,
+            Self::AnimeVivid => Self::StudioCrisp,
+            Self::StudioCrisp => Self::WarmFilm,
+            Self::WarmFilm => Self::ShadowBoost,
+            Self::ShadowBoost => Self::Daylight,
             Self::Daylight => Self::NightWarm,
             Self::NightWarm => Self::NoirBw,
             Self::NoirBw => Self::Custom,
@@ -1757,6 +1808,14 @@ impl PicturePreset {
                 hue: 0,
                 sharpness: 0,
             },
+            Self::NaturalEnhance => PictureGrade {
+                brightness: 1,
+                contrast: 4,
+                saturation: 5,
+                gamma: 1,
+                hue: 0,
+                sharpness: 8,
+            },
             Self::Cinema => PictureGrade {
                 brightness: -2,
                 contrast: 6,
@@ -1772,6 +1831,46 @@ impl PicturePreset {
                 gamma: -6,
                 hue: 0,
                 sharpness: 12,
+            },
+            Self::HdrPop => PictureGrade {
+                brightness: -1,
+                contrast: 9,
+                saturation: 8,
+                gamma: -3,
+                hue: 0,
+                sharpness: 10,
+            },
+            Self::AnimeVivid => PictureGrade {
+                brightness: 0,
+                contrast: 5,
+                saturation: 14,
+                gamma: -2,
+                hue: 0,
+                sharpness: 16,
+            },
+            Self::StudioCrisp => PictureGrade {
+                brightness: 0,
+                contrast: 3,
+                saturation: 2,
+                gamma: 2,
+                hue: 0,
+                sharpness: 18,
+            },
+            Self::WarmFilm => PictureGrade {
+                brightness: -2,
+                contrast: 4,
+                saturation: 3,
+                gamma: -2,
+                hue: 4,
+                sharpness: 4,
+            },
+            Self::ShadowBoost => PictureGrade {
+                brightness: 5,
+                contrast: 2,
+                saturation: 3,
+                gamma: 10,
+                hue: 0,
+                sharpness: 6,
             },
             Self::Daylight => PictureGrade {
                 brightness: 10,
@@ -2398,6 +2497,63 @@ impl MusicSettingsConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentProfile {
+    Cinema24p,
+    Sports60p,
+    Anime2x,
+    CrispCode,
+    GamingFast,
+    PodcastChill,
+    HdrShowcase,
+    CoolBattery,
+}
+
+#[allow(dead_code)]
+impl ContentProfile {
+    pub const ALL: [Self; 8] = [
+        Self::Cinema24p,
+        Self::Sports60p,
+        Self::Anime2x,
+        Self::CrispCode,
+        Self::GamingFast,
+        Self::PodcastChill,
+        Self::HdrShowcase,
+        Self::CoolBattery,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Cinema24p => "Cinema & Movies",
+            Self::Sports60p => "Sports & 60fps Action",
+            Self::Anime2x => "Anime & Cartoons",
+            Self::CrispCode => "Tutorials, Code & Text",
+            Self::GamingFast => "Gaming & Fast Motion",
+            Self::PodcastChill => "Podcasts & Talking",
+            Self::HdrShowcase => "HDR Showcase",
+            Self::CoolBattery => "Battery Saver / Quiet",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        self.label()
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Cinema24p => "Smooth 24p motion, clean anti-banding & subtle film texture",
+            Self::Sports60p => "Fluid 60fps clarity, zero film grain & crisp fast motion",
+            Self::Anime2x => "Sharp line restoration on ≤1080p & clean flat color gradients",
+            Self::CrispCode => "Maximum text & UI sharpness with zero grain or blur",
+            Self::GamingFast => "Sharp detail, low latency & cool GPU headroom",
+            Self::PodcastChill => "Ultra-cool Eco graphics & silent fans for talk videos",
+            Self::HdrShowcase => "Balanced HDR tone-mapping, rich color & smooth shadows",
+            Self::CoolBattery => "Coolest possible playback, lowest RAM & maximum battery",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -2424,6 +2580,8 @@ pub struct Config {
     pub shader_mode: VideoShaderMode,
     #[serde(default)]
     pub performance_mode: PerformanceMode,
+    #[serde(default)]
+    pub active_content_profile: Option<ContentProfile>,
     #[serde(default)]
     pub manual_mastering: ManualMasteringConfig,
     #[serde(default)]
@@ -2513,6 +2671,7 @@ impl Default for Config {
             skip_outro: false,
             shader_mode: VideoShaderMode::default(),
             performance_mode: PerformanceMode::default(),
+            active_content_profile: None,
             manual_mastering: ManualMasteringConfig::default(),
             motion_mode: MotionMode::default(),
             live_mode: LiveStreamMode::default(),
@@ -2918,14 +3077,28 @@ mod tests {
 
     #[test]
     fn test_picture_presets_and_toml_roundtrip() {
-        assert_eq!(PicturePreset::ALL.len(), 7);
+        assert_eq!(PicturePreset::PRESETS_12.len(), 12);
+        assert_eq!(PicturePreset::ALL.len(), 13);
         assert!(PicturePreset::Neutral.grade().is_neutral());
+        assert!(!PicturePreset::NaturalEnhance.grade().is_neutral());
+        assert!(!PicturePreset::HdrPop.grade().is_neutral());
+        assert!(!PicturePreset::AnimeVivid.grade().is_neutral());
+        assert!(!PicturePreset::StudioCrisp.grade().is_neutral());
+        assert!(!PicturePreset::WarmFilm.grade().is_neutral());
+        assert!(!PicturePreset::ShadowBoost.grade().is_neutral());
         assert_eq!(PicturePreset::NoirBw.grade().saturation, -100);
+        assert_eq!(PicturePreset::Neutral.next(), PicturePreset::NaturalEnhance);
         assert_eq!(PicturePreset::Cinema.next(), PicturePreset::OledPunch);
 
         let dir = tempdir().unwrap();
         let cfg_path = dir.path().join("pic_config.toml");
         let mut cfg = Config::default();
+        cfg.picture.preset = PicturePreset::AnimeVivid;
+        cfg.save_to_path(&cfg_path).unwrap();
+        let loaded_anime = Config::load_from_path(&cfg_path).unwrap();
+        assert_eq!(loaded_anime.picture.preset, PicturePreset::AnimeVivid);
+        assert_eq!(loaded_anime.picture.active_grade(), PicturePreset::AnimeVivid.grade());
+
         cfg.picture.preset = PicturePreset::Custom;
         cfg.picture.custom_grade = PictureGrade {
             brightness: 5,

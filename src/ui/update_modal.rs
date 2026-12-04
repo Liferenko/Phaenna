@@ -22,16 +22,19 @@ const CYAN: Color = Color::Rgb(56, 189, 248);
 const AMBER: Color = Color::Rgb(251, 191, 36);
 const CORAL: Color = Color::Rgb(248, 113, 113);
 
-const WHATS_NEW_V2_1_DETAIL_JPG: &[u8] =
-    include_bytes!("../../assets/whats_new_v2_1_preview.jpg");
-const WHATS_NEW_V2_1_HOME_JPG: &[u8] =
-    include_bytes!("../../assets/whats_new_v2_1_preview_2.jpg");
-const WHATS_NEW_V2_1_GPU_JPG: &[u8] =
-    include_bytes!("../../assets/whats_new_v2_1_preview_3.jpg");
+const WHATS_NEW_V2_2_HUD_JPG: &[u8] =
+    include_bytes!("../../assets/whats_new_v2_2_preview.jpg");
+const WHATS_NEW_V2_2_EQ_JPG: &[u8] =
+    include_bytes!("../../assets/whats_new_v2_2_preview_2.jpg");
+const WHATS_NEW_V2_2_PROFILES_JPG: &[u8] =
+    include_bytes!("../../assets/whats_new_v2_2_preview_3.jpg");
+const WHATS_NEW_V2_2_BROWSER_JPG: &[u8] =
+    include_bytes!("../../assets/whats_new_v2_2_preview_4.jpg");
 
-pub const UPDATE_MODAL_PREVIEW_COUNT: usize = 3;
+pub const UPDATE_MODAL_PREVIEW_COUNT: usize = 4;
+pub const UPDATE_MODAL_PREVIEW_HITBOX_COUNT: usize = UPDATE_MODAL_PREVIEW_COUNT + 2;
 
-/// Render release notes alongside a single large interactive 1/2/3 preview gallery when the
+/// Render release notes alongside a single large interactive 1–4 preview gallery when the
 /// modal is wide enough; gracefully falls back to full-width notes on compact terminals.
 fn render_notes_with_previews(
     frame: &mut Frame,
@@ -41,7 +44,7 @@ fn render_notes_with_previews(
     accent: Color,
     state: &mut AppState,
 ) {
-    state.update_modal_preview_hitboxes = [None; 5];
+    state.update_modal_preview_hitboxes = [None; UPDATE_MODAL_PREVIEW_HITBOX_COUNT];
 
     if area.width >= 88 && area.height >= 14 {
         let cols = Layout::default()
@@ -62,19 +65,24 @@ fn render_notes_with_previews(
 
         let slides: [(&str, &str, &'static [u8]); UPDATE_MODAL_PREVIEW_COUNT] = [
             (
-                " Preview 1/3 · Detail Split Screen ",
-                "__whats_new_v2_1_detail__",
-                WHATS_NEW_V2_1_DETAIL_JPG,
+                " Preview 1/4 · Live Info HUD & Thermal Charts ",
+                "__whats_new_v2_2_hud__",
+                WHATS_NEW_V2_2_HUD_JPG,
             ),
             (
-                " Preview 2/3 · Home Split Screen ",
-                "__whats_new_v2_1_home__",
-                WHATS_NEW_V2_1_HOME_JPG,
+                " Preview 2/4 · Compact Picture EQ Presets ",
+                "__whats_new_v2_2_eq__",
+                WHATS_NEW_V2_2_EQ_JPG,
             ),
             (
-                " Preview 3/3 · 100% GPU Split Overlay ",
-                "__whats_new_v2_1_gpu__",
-                WHATS_NEW_V2_1_GPU_JPG,
+                " Preview 3/4 · Content Profiles Menu ",
+                "__whats_new_v2_2_profiles__",
+                WHATS_NEW_V2_2_PROFILES_JPG,
+            ),
+            (
+                " Preview 4/4 · Clickable Browser Sign-In Menu ",
+                "__whats_new_v2_2_browser__",
+                WHATS_NEW_V2_2_BROWSER_JPG,
             ),
         ];
 
@@ -101,36 +109,47 @@ fn render_notes_with_previews(
             frame, img_area, cache_id, bytes, state,
         );
 
-        // Interactive gallery pager:  [ ◀ ]   [1]   [2]   [3]   [ ▶ ]
+        // Interactive gallery pager:  [ ◀ ]   [1]   [2]   [3]   [4]   [ ▶ ]
         let pager_area = right_chunks[1];
         let prev_lbl = " ◀ ";
         let next_lbl = " ▶ ";
-        let num_lbls: [&str; 3] = [
+        let num_lbls: [&str; UPDATE_MODAL_PREVIEW_COUNT] = [
             if idx == 0 { "[1]" } else { " 1 " },
             if idx == 1 { "[2]" } else { " 2 " },
             if idx == 2 { "[3]" } else { " 3 " },
+            if idx == 3 { "[4]" } else { " 4 " },
         ];
         let gap: u16 = 2;
-        let parts: [&str; 5] = [prev_lbl, num_lbls[0], num_lbls[1], num_lbls[2], next_lbl];
+        let parts: [&str; UPDATE_MODAL_PREVIEW_HITBOX_COUNT] = [
+            prev_lbl,
+            num_lbls[0],
+            num_lbls[1],
+            num_lbls[2],
+            num_lbls[3],
+            next_lbl,
+        ];
+        let last_part_idx = parts.len() - 1;
         let total_w: u16 = parts
             .iter()
             .map(|s| s.chars().count() as u16)
             .sum::<u16>()
-            + gap * 4;
+            + gap * (last_part_idx as u16);
         let mut cx = pager_area.x + pager_area.width.saturating_sub(total_w) / 2;
         let py = pager_area.y;
-        let mut spans: Vec<Span<'static>> = Vec::with_capacity(9);
+        let mut spans: Vec<Span<'static>> = Vec::with_capacity(parts.len() * 2);
         for (i, lbl) in parts.iter().enumerate() {
             let w = lbl.chars().count() as u16;
             state.update_modal_preview_hitboxes[i] = Some(Rect::new(cx, py, w, 1));
             cx = cx.saturating_add(w + gap);
-            let style = match i {
-                0 | 4 => Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                n if n - 1 == idx => Style::default().fg(EMERALD).add_modifier(Modifier::BOLD),
-                _ => Style::default().fg(Color::Rgb(150, 155, 175)),
+            let style = if i == 0 || i == last_part_idx {
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+            } else if i - 1 == idx {
+                Style::default().fg(EMERALD).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Rgb(150, 155, 175))
             };
             spans.push(Span::styled((*lbl).to_string(), style));
-            if i < 4 {
+            if i < last_part_idx {
                 spans.push(Span::raw("  "));
             }
         }
@@ -138,7 +157,7 @@ fn render_notes_with_previews(
             Paragraph::new(vec![
                 Line::from(spans),
                 Line::from(Span::styled(
-                    "Press 1 / 2 / 3 or ← / → to flip previews",
+                    "Press 1–4 or ← / → to flip previews",
                     Style::default().fg(Color::Rgb(130, 138, 160)),
                 )),
             ])
@@ -327,7 +346,7 @@ fn render_continue_button(
 pub fn render_update_modal(frame: &mut Frame, state: &mut AppState) {
     state.update_modal_tab_hitboxes = [None, None];
     state.update_modal_close_hitbox = None;
-    state.update_modal_preview_hitboxes = [None; 5];
+    state.update_modal_preview_hitboxes = [None; UPDATE_MODAL_PREVIEW_HITBOX_COUNT];
     let active_tab = state.update_modal_tab % 2;
     let scroll = state.update_modal_scroll;
     let theme = state.base_theme();
@@ -927,5 +946,24 @@ mod tests {
         assert!(shout_text.contains("pirate-boop"));
         assert!(shout_text.contains("Ba77yogurt"));
         assert!(shout_text.contains("Budget_Confection498"));
+
+        // Verify all 4 v2.2.0 showcase slides and gallery pager hitboxes render cleanly.
+        st.update_modal_tab = 0;
+        st.open_post_update_welcome("v2.2".to_string(), default_current_release_notes());
+        for (idx, expected_title) in [
+            (0, "Preview 1/4"),
+            (1, "Preview 2/4"),
+            (2, "Preview 3/4"),
+            (3, "Preview 4/4"),
+        ] {
+            st.update_modal_preview_idx = idx;
+            term.draw(|f| render_update_modal(f, &mut st)).unwrap();
+            let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            assert!(text.contains(expected_title), "missing {expected_title}");
+            assert!(
+                st.update_modal_preview_hitboxes.iter().all(|h| h.is_some()),
+                "all 6 gallery pager hitboxes should be populated"
+            );
+        }
     }
 }

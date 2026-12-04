@@ -2651,6 +2651,19 @@ async fn handle_app_message(
             state.login_ui.error_banner = Some(err.clone());
             state.show_toast(format!("✕ Auth error: {err}"));
         }
+        AppMessage::DirectStreamPlaybackFailed {
+            video,
+            start_pos,
+            session_id,
+        } => {
+            let clean = video.clean_id().to_string();
+            state.stream_ladder_cache.remove(&video.id);
+            state.stream_ladder_cache.remove(&clean);
+            if state.active_session_id == session_id {
+                state.show_toast("Direct stream rejected — retrying via yt-dlp...");
+                start_nonblocking_playback(&video, start_pos, state, pool, tx, client).await;
+            }
+        }
         AppMessage::PlaybackStarted {
             video_id,
             title,
@@ -4545,6 +4558,13 @@ async fn start_nonblocking_playback_with_live_opts(
         _ => ytdl_format,
     };
 
+    let is_sprout = state.config.ui_mode.is_lite();
+    let eff_perf_mode = if is_sprout && state.config.performance_mode == PerformanceMode::Manual {
+        PerformanceMode::Balanced
+    } else {
+        state.config.performance_mode
+    };
+
     let opts = PlayOptions {
         video_id: video.id.clone(),
         title: video.title.clone(),
@@ -4565,7 +4585,7 @@ async fn start_nonblocking_playback_with_live_opts(
         sub_style: state.config.subtitle_style.clone(),
         shader_mode: state.config.shader_mode,
         mastering_profile: VideoMasteringProfile::from_metadata(video.duration, &video.title),
-        performance_mode: state.config.performance_mode,
+        performance_mode: eff_perf_mode,
         manual_mastering: eff_master,
         motion_mode: state.config.motion_mode,
         dub_preference: state.config.dub_preference,
@@ -4603,7 +4623,23 @@ async fn start_nonblocking_playback_with_live_opts(
         live_auto_catchup: state.config.live_auto_catchup,
         network_mode: state.config.network_mode,
         force_ipv4: state.config.force_ipv4,
-        picture: state.config.picture.active_grade(),
+        picture: if is_sprout {
+            PictureGrade::default()
+        } else {
+            state.config.picture.active_grade()
+        },
+        picture_preset: if is_sprout {
+            crate::config::PicturePreset::Neutral
+        } else {
+            state.config.picture.preset
+        },
+        audio_eq_preset: state.config.audio_eq_preset,
+        content_profile: if is_sprout {
+            None
+        } else {
+            state.studio.active_profile.or(state.config.active_content_profile)
+        },
+        is_sprout,
         direct_stream,
         auto_fullscreen: if force_audio_headless {
             false
@@ -4747,6 +4783,10 @@ async fn start_nonblocking_playback_with_live_opts(
                 stdout_pipe
             };
 
+            let used_direct_stream = opts.direct_stream.is_some();
+            let retry_video = video.clone();
+            let retry_start = start_pos;
+            let launch_started = std::time::Instant::now();
             tokio::spawn(async move {
                 let (out_ring, err_ring) =
                     tokio::join!(read_pipe_ring(watch_stdout), read_pipe_ring(stderr_pipe));
@@ -4764,7 +4804,18 @@ async fn start_nonblocking_playback_with_live_opts(
                         }
                         combined.push_str(&String::from_utf8_lossy(&err_ring));
                     }
-                    if let Some(msg) = classify_player_crash_stderr(&combined, status.code()) {
+                    if used_direct_stream
+                        && status.code() == Some(2)
+                        && launch_started.elapsed().as_secs() < 12
+                    {
+                        let _ = tx_watch
+                            .send(AppMessage::DirectStreamPlaybackFailed {
+                                video: retry_video,
+                                start_pos: retry_start,
+                                session_id,
+                            })
+                            .await;
+                    } else if let Some(msg) = classify_player_crash_stderr(&combined, status.code()) {
                         let _ = tx_watch.send(AppMessage::ShowToast(msg)).await;
                     }
                 }
@@ -4893,6 +4944,7 @@ async fn start_nonblocking_playback_with_live_opts(
                     sponsorblock_fetch,
                     sponsor_osd_toast: state.config.sponsorblock_osd_toast,
                     youtube_tracking: sess_sync.map(|s| (client.clone(), s)),
+                    mpv_pid: player_pid,
                 });
             }
         }
@@ -7741,6 +7793,7 @@ async fn apply_settings_dropdown_pick(
             state.config.ui_mode_chosen = true;
             state.settings_cursor = 0;
             let _ = state.config.save();
+            sync_ui_mode_to_live_player(state);
             state.show_toast(format!("Interface Mode: {}", state.config.ui_mode.label()));
         }
         HubActionId::PerformanceMode => {
@@ -7871,6 +7924,7 @@ async fn execute_hub_action(
             state.config.ui_mode_chosen = true;
             state.settings_cursor = 0;
             let _ = state.config.save();
+            sync_ui_mode_to_live_player(state);
             state.show_toast(format!(
                 "Interface Mode: {} (switch anytime in Settings)",
                 state.config.ui_mode.label()
@@ -7976,6 +8030,7 @@ async fn execute_hub_action(
         HubActionId::SubtitlesEnabled => {
             state.config.subtitles_enabled = !state.config.subtitles_enabled;
             let _ = state.config.save();
+            sync_live_hud_presets(state);
         }
         HubActionId::SubtitlePreset => {
             state.config.subtitle_style.cycle_preset();
@@ -8420,8 +8475,111 @@ fn spawn_neural_shader_download(
     });
 }
 
+fn is_fused_sharp_active(state: &AppState) -> bool {
+    state.config.shader_mode != VideoShaderMode::Off
+        && matches!(
+            state.config.effective_mastering().glsl_stage,
+            crate::config::GlslStageMode::Guided444
+                | crate::config::GlslStageMode::FullMastering
+        )
+        && crate::services::platform::detect_player_capabilities().has_shader_opts
+}
+
+fn send_picture_grade_live(state: &AppState, grade: PictureGrade) {
+    if is_fused_sharp_active(state) {
+        let mut no_native_sharp = grade.clamped();
+        let sharp = no_native_sharp.sharpness;
+        no_native_sharp.sharpness = 0;
+        state.send_player_cmd(PlayerCommand::ApplyPictureGrade(no_native_sharp));
+        state.send_player_cmd(PlayerCommand::SetFusedSharpness(sharp));
+    } else {
+        state.send_player_cmd(PlayerCommand::ApplyPictureGrade(grade));
+    }
+}
+
+fn send_picture_sharpness_live(state: &AppState, sharpness: i64) {
+    if is_fused_sharp_active(state) {
+        state.send_player_cmd(PlayerCommand::SetFusedSharpness(sharpness));
+    } else {
+        state.send_player_cmd(PlayerCommand::SetSharpness(sharpness));
+    }
+}
+
+fn sync_ui_mode_to_live_player(state: &AppState) {
+    if !state.has_live_ipc() {
+        return;
+    }
+    if state.config.ui_mode.is_lite() {
+        // Sprout mode does not expose Picture EQ — clear any hidden Savage grade immediately.
+        send_picture_grade_live(state, PictureGrade::default());
+    } else {
+        let grade = if state.live_playback.picture_bypass {
+            PictureGrade::default()
+        } else {
+            state.config.picture.active_grade()
+        };
+        send_picture_grade_live(state, grade);
+    }
+    sync_live_hud_presets(state);
+}
+
+fn sync_live_hud_presets(state: &AppState) {
+    if !state.has_live_ipc() {
+        return;
+    }
+    let is_sprout = state.config.ui_mode.is_lite();
+    let eff = state.config.effective_mastering();
+    let audio_preset_eff = if state.live_playback.audio_eq_bypass {
+        AudioEqPreset::Flat
+    } else {
+        state.config.audio_eq_preset
+    };
+    let mut lbls = crate::api::player::build_hud_preset_labels(
+        if is_sprout {
+            crate::config::PicturePreset::Neutral
+        } else {
+            state.config.picture.preset
+        },
+        audio_preset_eff,
+        state.config.audio_loudnorm,
+        state.config.shader_mode,
+        state.config.performance_mode,
+        if is_sprout {
+            None
+        } else {
+            state.studio.active_profile.or(state.config.active_content_profile)
+        },
+        eff,
+        is_sprout,
+        state.config.subtitles_enabled,
+        Some(state.config.default_sub_lang.as_str()),
+    );
+    if state.live_playback.audio_eq_bypass {
+        lbls.audio_preset = if state.config.audio_loudnorm {
+            "Bypassed · Night Audio".to_string()
+        } else {
+            "Bypassed / Flat".to_string()
+        };
+    }
+    state.send_player_cmd(PlayerCommand::SyncHudPresets {
+        pic_preset: lbls.pic_preset,
+        audio_preset: lbls.audio_preset,
+        shader_preset: lbls.shader_preset,
+        perf_badge: lbls.perf_badge,
+        mode_lbl: lbls.mode_lbl,
+        profile_lbl: lbls.profile_lbl,
+        scaler_lbl: lbls.scaler_lbl,
+        deband_lbl: lbls.deband_lbl,
+        pic_bypass: !is_sprout && state.live_playback.picture_bypass,
+        ui_mode: lbls.ui_mode,
+        sub_lbl: lbls.sub_lbl,
+    });
+}
+
 fn apply_shader_mode(state: &mut AppState, mode: VideoShaderMode) {
     state.config.shader_mode = mode;
+    state.studio.active_profile = None;
+    state.config.active_content_profile = None;
     let _ = state.config.save();
     if state.has_live_ipc() {
         let prof = active_mastering_profile(state);
@@ -8438,6 +8596,7 @@ fn apply_shader_mode(state: &mut AppState, mode: VideoShaderMode) {
                 state.config.performance_mode,
             ));
         }
+        sync_live_hud_presets(state);
         state.show_toast(format!("Live 4K Shader: {}", mode.short_label()));
     } else {
         state.show_toast(format!("4K Shader: {}", mode.short_label()));
@@ -8447,6 +8606,8 @@ fn apply_shader_mode(state: &mut AppState, mode: VideoShaderMode) {
 
 fn apply_performance_mode(state: &mut AppState, mode: PerformanceMode) {
     state.config.performance_mode = mode;
+    state.studio.active_profile = None;
+    state.config.active_content_profile = None;
     let _ = state.config.save();
     if state.has_live_ipc() {
         let prof = active_mastering_profile(state);
@@ -8463,6 +8624,7 @@ fn apply_performance_mode(state: &mut AppState, mode: PerformanceMode) {
                 prof,
             ));
         }
+        sync_live_hud_presets(state);
         state.show_toast(format!("Live Mode: {} ({})", mode.label(), mode.summary()));
     } else {
         state.show_toast(format!("Performance Mode: {} ({})", mode.label(), mode.summary()));
@@ -8481,6 +8643,7 @@ fn seed_manual_from(state: &mut AppState, preset: PerformanceMode) {
             state.config.shader_mode,
             prof,
         ));
+        sync_live_hud_presets(state);
     }
     state.show_toast(format!(
         "Manual Mode seeded from {} (live GPU settings updated)",
@@ -8575,6 +8738,8 @@ fn apply_manual_toggle(state: &mut AppState, toggle: ManualToggle) {
         }
         ManualToggle::Motion => unreachable!(),
     };
+    state.studio.active_profile = None;
+    state.config.active_content_profile = None;
     let _ = state.config.save();
 
     if state.has_live_ipc() {
@@ -8584,6 +8749,7 @@ fn apply_manual_toggle(state: &mut AppState, toggle: ManualToggle) {
             state.config.shader_mode,
             prof,
         ));
+        sync_live_hud_presets(state);
         if toggle == ManualToggle::CodecPriority {
             state.show_toast(format!("Manual | {desc} (press Enter to reload codec)"));
         } else {
@@ -8616,6 +8782,7 @@ fn apply_audio_filter_chain(state: &mut AppState) {
     );
     if state.has_live_ipc() {
         state.send_player_cmd(PlayerCommand::SetAudioFilterChain(chain.unwrap_or_default()));
+        sync_live_hud_presets(state);
     }
 }
 
@@ -8985,6 +9152,7 @@ fn apply_content_profile(state: &mut AppState, profile: ContentProfile) {
     };
     state.studio.profile_dropdown_open = false;
     state.studio.active_profile = Some(profile);
+    state.config.active_content_profile = Some(profile);
     match profile {
         ContentProfile::Cinema24p => {
             state.config.performance_mode = PerformanceMode::Quality;
@@ -9109,6 +9277,7 @@ fn apply_content_profile(state: &mut AppState, profile: ContentProfile) {
             ));
         }
         state.send_player_cmd(PlayerCommand::SetMotionMode(state.config.motion_mode));
+        sync_live_hud_presets(state);
     }
     state.log_studio_event("MODE", format!("Profile -> {}", profile.short_label()));
     state.show_toast(format!("Content Profile: {}", profile.label()));
@@ -9127,6 +9296,10 @@ async fn apply_play_options_hit(
         PlayOptionsHit::SelectPage(page) => {
             state.studio.page = page;
             state.studio.pane_focus = 0;
+            state.studio.picture_dropdown_open = false;
+            state.studio.eq_dropdown_open = false;
+            state.studio.profile_dropdown_open = false;
+            state.studio.sub_lang_dropdown_open = false;
         }
         PlayOptionsHit::FocusPane(pane) => {
             state.studio.pane_focus = pane.min(1);
@@ -9402,6 +9575,7 @@ async fn apply_play_options_hit(
                 if state.live_playback.sub_visible {
                     ensure_preferred_subtitle_ready_on_show(state, tx, client);
                 }
+                sync_live_hud_presets(state);
             } else {
                 state.config.subtitles_enabled = !state.config.subtitles_enabled;
             }
@@ -9464,6 +9638,21 @@ async fn apply_play_options_hit(
         }
         PlayOptionsHit::CloseProfileDropdown => {
             state.studio.profile_dropdown_open = false;
+        }
+        PlayOptionsHit::TogglePictureDropdown => {
+            state.studio.picture_dropdown_open = !state.studio.picture_dropdown_open;
+            if state.studio.picture_dropdown_open {
+                state.studio.eq_dropdown_open = false;
+                state.studio.profile_dropdown_open = false;
+                state.studio.sub_lang_dropdown_open = false;
+                state.studio.picture_dropdown_cursor = PicturePreset::ALL
+                    .iter()
+                    .position(|&p| p == state.config.picture.preset)
+                    .unwrap_or(0);
+            }
+        }
+        PlayOptionsHit::ClosePictureDropdown => {
+            state.studio.picture_dropdown_open = false;
         }
         PlayOptionsHit::PickSubLang(code) => {
             state.studio.sub_lang_dropdown_open = false;
@@ -10046,9 +10235,9 @@ async fn apply_play_options_hit(
             state.config.picture.custom_grade = grade;
             let _ = state.config.save();
             if was_bypassed {
-                state.send_player_cmd(PlayerCommand::ApplyPictureGrade(grade));
+                send_picture_grade_live(state, grade);
             } else if prop == "sharpen" {
-                state.send_player_cmd(PlayerCommand::SetSharpness(grade.sharpness));
+                send_picture_sharpness_live(state, grade.sharpness);
             } else {
                 let val = match prop {
                     "brightness" => grade.brightness,
@@ -10096,15 +10285,16 @@ async fn apply_play_options_hit(
                 state.config.picture.custom_grade = grade;
                 let _ = state.config.save();
                 if was_bypassed {
-                    state.send_player_cmd(PlayerCommand::ApplyPictureGrade(grade));
+                    send_picture_grade_live(state, grade);
                 } else if prop == "sharpen" {
-                    state.send_player_cmd(PlayerCommand::SetSharpness(val));
+                    send_picture_sharpness_live(state, val);
                 } else {
                     state.send_player_cmd(PlayerCommand::SetPictureProp { prop, value: val });
                 }
             }
         }
         PlayOptionsHit::SelectPicturePreset(preset) => {
+            state.studio.picture_dropdown_open = false;
             state.config.picture.preset = preset;
             let grade = state.config.picture.active_grade();
             state.live_playback.brightness = grade.brightness;
@@ -10115,7 +10305,8 @@ async fn apply_play_options_hit(
             state.live_playback.sharpness = grade.sharpness;
             state.live_playback.picture_bypass = false;
             let _ = state.config.save();
-            state.send_player_cmd(PlayerCommand::ApplyPictureGrade(grade));
+            send_picture_grade_live(state, grade);
+            sync_live_hud_presets(state);
             state.log_studio_event("GRADE", format!("Picture Grade -> {}", preset.label()));
             state.show_toast(format!("Picture Grade: {}", preset.label()));
         }
@@ -10132,12 +10323,16 @@ async fn apply_play_options_hit(
             state.config.picture.preset = PicturePreset::Custom;
             state.config.picture.custom_grade = grade;
             let _ = state.config.save();
+            sync_live_hud_presets(state);
             state.show_toast("Saved current sliders to Custom Picture Preset");
         }
         PlayOptionsHit::TogglePictureBypass => {
             state.live_playback.picture_bypass = !state.live_playback.picture_bypass;
             if state.live_playback.picture_bypass {
                 state.send_player_cmd(PlayerCommand::ResetPicture);
+                if is_fused_sharp_active(state) {
+                    state.send_player_cmd(PlayerCommand::SetFusedSharpness(0));
+                }
                 state.show_toast("Picture EQ: BYPASSED (Raw 1:1 compare)");
             } else {
                 let grade = PictureGrade {
@@ -10148,9 +10343,10 @@ async fn apply_play_options_hit(
                     hue: state.live_playback.hue,
                     sharpness: state.live_playback.sharpness,
                 };
-                state.send_player_cmd(PlayerCommand::ApplyPictureGrade(grade));
+                send_picture_grade_live(state, grade);
                 state.show_toast("Picture EQ: Active Grade Restored");
             }
+            sync_live_hud_presets(state);
         }
         PlayOptionsHit::ResetPicture => {
             state.live_playback.brightness = 0;
@@ -10163,6 +10359,10 @@ async fn apply_play_options_hit(
             state.config.picture.preset = PicturePreset::Neutral;
             let _ = state.config.save();
             state.send_player_cmd(PlayerCommand::ResetPicture);
+            if is_fused_sharp_active(state) {
+                state.send_player_cmd(PlayerCommand::SetFusedSharpness(0));
+            }
+            sync_live_hud_presets(state);
             state.show_toast("Picture EQ reset to Neutral");
         }
         PlayOptionsHit::ZoomDelta(delta) => {
@@ -11471,6 +11671,23 @@ async fn handle_mouse_event(
                             }
                         }
                     }
+                } else if state.studio.picture_dropdown_open {
+                    if let Some((_, PlayOptionsHit::SelectPicturePreset(pic))) = state
+                        .live_playback
+                        .play_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, h)| {
+                            in_rect(*r) && matches!(h, PlayOptionsHit::SelectPicturePreset(_))
+                        })
+                    {
+                        if let Some(idx) = PicturePreset::ALL.iter().position(|p| p == pic) {
+                            if state.studio.picture_dropdown_cursor != idx {
+                                state.studio.picture_dropdown_cursor = idx;
+                                return true;
+                            }
+                        }
+                    }
                 } else if state.studio.eq_dropdown_open {
                     if let Some((_, PlayOptionsHit::SelectAudioEq(eq))) = state
                         .live_playback
@@ -11564,6 +11781,17 @@ async fn handle_mouse_event(
                             (state.studio.profile_dropdown_cursor + 1).min(len - 1)
                         } else {
                             state.studio.profile_dropdown_cursor.saturating_sub(1)
+                        };
+                    }
+                    return true;
+                }
+                if state.studio.picture_dropdown_open {
+                    let len = PicturePreset::ALL.len();
+                    if len > 0 {
+                        state.studio.picture_dropdown_cursor = if delta > 0 {
+                            (state.studio.picture_dropdown_cursor + 1).min(len - 1)
+                        } else {
+                            state.studio.picture_dropdown_cursor.saturating_sub(1)
                         };
                     }
                     return true;
@@ -12264,9 +12492,85 @@ async fn handle_mouse_event(
                                 }
                                 return true;
                             }
+                            LoginHit::ToggleBrowserDropdown
+                                if state.login_ui.step == LoginStep::Hub
+                                    && state.login_ui.tab == LoginTab::BrowserPopup =>
+                            {
+                                let last = cached_browser_catalog().len().saturating_sub(1);
+                                state.login_ui.browser_dropdown_open =
+                                    !state.login_ui.browser_dropdown_open;
+                                if state.login_ui.browser_dropdown_open {
+                                    state.login_ui.browser_dropdown_cursor =
+                                        state.login_ui.browser_selected_idx.min(last);
+                                }
+                                state.login_ui.error_banner = None;
+                                return true;
+                            }
+                            LoginHit::SelectBrowserRow(idx)
+                                if state.login_ui.step == LoginStep::Hub
+                                    && state.login_ui.tab == LoginTab::BrowserPopup =>
+                            {
+                                let catalog = cached_browser_catalog();
+                                let last = catalog.len().saturating_sub(1);
+                                let picked = idx.min(last);
+                                state.login_ui.browser_selected_idx = picked;
+                                state.login_ui.browser_dropdown_cursor = picked;
+                                state.login_ui.browser_dropdown_open = false;
+                                state.login_ui.error_banner = None;
+                                if let Some(entry) = catalog.get(picked) {
+                                    state.login_ui.custom_browser_focused =
+                                        entry.engine == BrowserSignInEngine::CustomBinary;
+                                }
+                                return true;
+                            }
+                            LoginHit::TriggerBrowserSignIn
+                                if state.login_ui.step == LoginStep::Hub
+                                    && state.login_ui.tab == LoginTab::BrowserPopup
+                                    && !state.login_ui.browser_dropdown_open =>
+                            {
+                                start_browser_popup_signin(state, tx, client);
+                                return true;
+                            }
                             _ => {}
                         }
                     }
+                }
+                MouseEventKind::Moved
+                    if state.login_ui.step == LoginStep::Hub
+                        && state.login_ui.tab == LoginTab::BrowserPopup
+                        && state.login_ui.browser_dropdown_open =>
+                {
+                    if let Some((_, LoginHit::SelectBrowserRow(idx))) = state
+                        .login_hitboxes
+                        .iter()
+                        .rev()
+                        .find(|(r, h)| matches!(h, LoginHit::SelectBrowserRow(_)) && in_rect(*r))
+                        .copied()
+                    {
+                        if state.login_ui.browser_dropdown_cursor != idx {
+                            state.login_ui.browser_dropdown_cursor = idx;
+                            return true;
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp
+                    if state.login_ui.step == LoginStep::Hub
+                        && state.login_ui.tab == LoginTab::BrowserPopup
+                        && state.login_ui.browser_dropdown_open =>
+                {
+                    state.login_ui.browser_dropdown_cursor =
+                        state.login_ui.browser_dropdown_cursor.saturating_sub(1);
+                    return true;
+                }
+                MouseEventKind::ScrollDown
+                    if state.login_ui.step == LoginStep::Hub
+                        && state.login_ui.tab == LoginTab::BrowserPopup
+                        && state.login_ui.browser_dropdown_open =>
+                {
+                    let last = cached_browser_catalog().len().saturating_sub(1);
+                    state.login_ui.browser_dropdown_cursor =
+                        (state.login_ui.browser_dropdown_cursor + 1).min(last);
+                    return true;
                 }
                 _ => {}
             }
@@ -12286,6 +12590,7 @@ async fn handle_mouse_event(
                     state.config.ui_mode = crate::config::UiMode::Lite;
                     state.config.ui_mode_chosen = true;
                     let _ = state.config.save();
+                    sync_ui_mode_to_live_player(state);
                     state.overlay = ActiveOverlay::None;
                     state.show_toast("Sprout Mode enabled! Switch anytime in Settings [s].");
                     return true;
@@ -12294,6 +12599,7 @@ async fn handle_mouse_event(
                     state.config.ui_mode = crate::config::UiMode::Pro;
                     state.config.ui_mode_chosen = true;
                     let _ = state.config.save();
+                    sync_ui_mode_to_live_player(state);
                     state.overlay = ActiveOverlay::None;
                     state.show_toast("Savage Mode enabled! Switch anytime in Settings [s].");
                     return true;
@@ -12424,17 +12730,17 @@ async fn handle_mouse_event(
                         }
                         return true;
                     }
-                    // Interactive 1 / 2 / 3 preview gallery pager clicks: [◀, 1, 2, 3, ▶]
+                    // Interactive 1–4 preview gallery pager clicks: [◀, 1, 2, 3, 4, ▶]
                     if state.update_modal_tab == 0 {
                         let count = crate::ui::update_modal::UPDATE_MODAL_PREVIEW_COUNT;
                         for (hb_idx, hb) in state.update_modal_preview_hitboxes.iter().enumerate() {
                             if hb.is_some_and(in_rect) {
-                                let next_idx = match hb_idx {
-                                    0 => (state.update_modal_preview_idx + count - 1) % count,
-                                    1 => 0,
-                                    2 => 1,
-                                    3 => 2,
-                                    _ => (state.update_modal_preview_idx + 1) % count,
+                                let next_idx = if hb_idx == 0 {
+                                    (state.update_modal_preview_idx + count - 1) % count
+                                } else if hb_idx <= count {
+                                    hb_idx - 1
+                                } else {
+                                    (state.update_modal_preview_idx + 1) % count
                                 };
                                 if next_idx != state.update_modal_preview_idx {
                                     state.update_modal_preview_idx = next_idx;
@@ -14498,6 +14804,40 @@ async fn handle_overlay_key(
                 }
                 return;
             }
+            if state.studio.page == StudioPage::Deck && state.studio.picture_dropdown_open {
+                let presets = PicturePreset::ALL;
+                match code {
+                    KeyCode::Esc | KeyCode::Char('g') | KeyCode::Char('G') => {
+                        state.studio.picture_dropdown_open = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.studio.picture_dropdown_cursor =
+                            state.studio.picture_dropdown_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.studio.picture_dropdown_cursor =
+                            (state.studio.picture_dropdown_cursor + 1).min(presets.len() - 1);
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        let picked = presets[state
+                            .studio
+                            .picture_dropdown_cursor
+                            .min(presets.len() - 1)];
+                        apply_play_options_hit(
+                            PlayOptionsHit::SelectPicturePreset(picked),
+                            0,
+                            ratatui::layout::Rect::default(),
+                            state,
+                            pool,
+                            tx,
+                            client,
+                        )
+                        .await;
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if state.studio.page == StudioPage::AudioSync && state.studio.eq_dropdown_open {
                 let mut presets: Vec<AudioEqPreset> = AudioEqPreset::PRESETS_12.to_vec();
                 presets.push(AudioEqPreset::Custom);
@@ -14560,6 +14900,8 @@ async fn handle_overlay_key(
             KeyCode::Esc | KeyCode::Char('p') => {
                 state.studio.sub_lang_dropdown_open = false;
                 state.studio.profile_dropdown_open = false;
+                state.studio.picture_dropdown_open = false;
+                state.studio.eq_dropdown_open = false;
                 state.overlay = ActiveOverlay::None;
             }
             KeyCode::Char('/') if state.studio.page == StudioPage::CaptionsSkip => {
@@ -14873,17 +15215,30 @@ async fn handle_overlay_key(
                 .await;
             }
             KeyCode::Char('g') => {
-                let next_p = state.config.picture.preset.next();
-                apply_play_options_hit(
-                    PlayOptionsHit::SelectPicturePreset(next_p),
-                    0,
-                    ratatui::layout::Rect::default(),
-                    state,
-                    pool,
-                    tx,
-                    client,
-                )
-                .await;
+                if state.studio.page == StudioPage::Deck {
+                    apply_play_options_hit(
+                        PlayOptionsHit::TogglePictureDropdown,
+                        0,
+                        ratatui::layout::Rect::default(),
+                        state,
+                        pool,
+                        tx,
+                        client,
+                    )
+                    .await;
+                } else {
+                    let next_p = state.config.picture.preset.next();
+                    apply_play_options_hit(
+                        PlayOptionsHit::SelectPicturePreset(next_p),
+                        0,
+                        ratatui::layout::Rect::default(),
+                        state,
+                        pool,
+                        tx,
+                        client,
+                    )
+                    .await;
+                }
             }
             KeyCode::Char('b') => {
                 let hit = if state.studio.page == StudioPage::AudioSync {
@@ -15861,6 +16216,7 @@ async fn handle_overlay_key(
                     KeyCode::Char('1') => Some(0),
                     KeyCode::Char('2') => Some(1),
                     KeyCode::Char('3') => Some(2),
+                    KeyCode::Char('4') => Some(3),
                     KeyCode::Left => Some((state.update_modal_preview_idx + count - 1) % count),
                     KeyCode::Right => Some((state.update_modal_preview_idx + 1) % count),
                     _ => None,
@@ -16034,6 +16390,7 @@ async fn handle_overlay_key(
                 state.config.ui_mode = crate::config::UiMode::Lite;
                 state.config.ui_mode_chosen = true;
                 let _ = state.config.save();
+                sync_ui_mode_to_live_player(state);
                 state.overlay = ActiveOverlay::None;
                 state.show_toast("Sprout Mode enabled! Switch anytime in Settings [s].");
             }
@@ -16041,6 +16398,7 @@ async fn handle_overlay_key(
                 state.config.ui_mode = crate::config::UiMode::Pro;
                 state.config.ui_mode_chosen = true;
                 let _ = state.config.save();
+                sync_ui_mode_to_live_player(state);
                 state.overlay = ActiveOverlay::None;
                 state.show_toast("Savage Mode enabled! Switch anytime in Settings [s].");
             }
@@ -16052,6 +16410,7 @@ async fn handle_overlay_key(
                 };
                 state.config.ui_mode_chosen = true;
                 let _ = state.config.save();
+                sync_ui_mode_to_live_player(state);
                 state.overlay = ActiveOverlay::None;
                 state.show_toast(format!(
                     "{} Mode enabled! Switch anytime in Settings [s].",

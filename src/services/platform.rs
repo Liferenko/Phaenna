@@ -247,6 +247,7 @@ pub struct PowerThermalSnapshot {
     pub battery_pct: Option<u8>,
     pub battery_saver: bool,
     pub temp_celsius: Option<f32>,
+    pub heatpipe_watts: Option<f32>,
     pub thermal_level: ThermalLevel,
 }
 
@@ -481,7 +482,15 @@ pub fn parse_linux_profile(
         let av1 = has_va_profile("VAProfileAV1");
         let vp9 = has_va_profile("VAProfileVP9");
         let hevc = has_va_profile("VAProfileHEVC");
-        (av1 || classify_gpu_av1_support(&lower, vendor), vp9 || vendor != GpuVendor::Unknown, hevc || vendor != GpuVendor::Unknown)
+        let has_hw_fallback = !matches!(vendor, GpuVendor::Unknown | GpuVendor::Apple);
+        (
+            av1 || (has_hw_fallback && classify_gpu_av1_support(&lower, vendor)),
+            vp9 || has_hw_fallback,
+            hevc || has_hw_fallback,
+        )
+    } else if vendor == GpuVendor::Apple {
+        // Asahi Linux (Apple Silicon) has no VAAPI/V4L2 hardware video decode yet.
+        (false, false, false)
     } else {
         (
             classify_gpu_av1_support(&lower, vendor),
@@ -493,7 +502,7 @@ pub fn parse_linux_profile(
     let (hwdec, gpu_api) = match vendor {
         GpuVendor::Nvidia => ("nvdec", "vulkan"),
         GpuVendor::Amd | GpuVendor::Intel => ("vaapi", "vulkan"),
-        GpuVendor::Apple => ("auto-safe", "auto"),
+        GpuVendor::Apple => ("auto-safe", "opengl"),
         GpuVendor::Unknown => ("auto-safe", "auto"),
     };
 
@@ -659,7 +668,7 @@ pub fn parse_linux_sysfs_power_thermal(
         .map(|m| (m as f32) / 1000.0)
         .reduce(f32::max);
 
-    let thermal_level = max_temp_c
+    let temp_level = max_temp_c
         .map(ThermalLevel::from_celsius)
         .unwrap_or(ThermalLevel::Nominal);
 
@@ -668,8 +677,35 @@ pub fn parse_linux_sysfs_power_thermal(
         battery_pct,
         battery_saver,
         temp_celsius: max_temp_c,
-        thermal_level,
+        heatpipe_watts: None,
+        thermal_level: temp_level,
     }
+}
+
+/// Apply optional SoC/heatpipe wattage (e.g. Apple Silicon `macsmc_hwmon` Heatpipe Power)
+/// onto a `PowerThermalSnapshot` so fanless chassis warmth is reported accurately even when
+/// `/sys/class/thermal` only exposes the battery sensor.
+pub fn apply_heatpipe_power_watts(
+    mut snap: PowerThermalSnapshot,
+    heatpipe_watts: Option<f32>,
+) -> PowerThermalSnapshot {
+    let valid_w = heatpipe_watts.filter(|w| w.is_finite() && *w >= 0.0 && *w <= 150.0);
+    snap.heatpipe_watts = valid_w;
+    if let Some(w) = valid_w {
+        let pwr_level = if w >= 14.0 {
+            ThermalLevel::Critical
+        } else if w >= 10.5 {
+            ThermalLevel::Serious
+        } else if w >= 6.5 {
+            ThermalLevel::Fair
+        } else {
+            ThermalLevel::Nominal
+        };
+        if pwr_level > snap.thermal_level {
+            snap.thermal_level = pwr_level;
+        }
+    }
+    snap
 }
 
 /// Convert raw Windows `SYSTEM_POWER_STATUS` fields into `PowerThermalSnapshot`.
@@ -690,6 +726,7 @@ pub fn parse_windows_power_status(
         battery_pct: pct,
         battery_saver: battery_saver_flag != 0,
         temp_celsius: None,
+        heatpipe_watts: None,
         thermal_level: ThermalLevel::Nominal,
     }
 }
@@ -903,6 +940,7 @@ pub async fn poll_host_power_thermal() -> PowerThermalSnapshot {
             battery_pct,
             battery_saver: false,
             temp_celsius: None,
+            heatpipe_watts: None,
             thermal_level,
         }
     }
@@ -943,16 +981,48 @@ pub async fn poll_host_power_thermal() -> PowerThermalSnapshot {
                 }
             }
         }
+        // Also scan /sys/class/hwmon for real CPU/GPU/board hotspot temps (coretemp, k10temp,
+        // amdgpu, macsmc_hwmon) and Apple Silicon Heatpipe Power (uW).
+        let mut heatpipe_watts: Option<f32> = None;
+        if let Ok(mut hw_rd) = tokio::fs::read_dir("/sys/class/hwmon").await {
+            while let Ok(Some(hw)) = hw_rd.next_entry().await {
+                let hw_dir = hw.path();
+                if let Ok(mut f_rd) = tokio::fs::read_dir(&hw_dir).await {
+                    while let Ok(Some(f)) = f_rd.next_entry().await {
+                        let fname = f.file_name().to_string_lossy().into_owned();
+                        if fname.starts_with("temp") && fname.ends_with("_input") {
+                            if let Ok(raw) = tokio::fs::read_to_string(f.path()).await {
+                                if let Ok(millic) = raw.trim().parse::<i64>() {
+                                    temps.push(millic);
+                                }
+                            }
+                        } else if fname.starts_with("power") && fname.ends_with("_input") {
+                            let lbl_name = fname.replace("_input", "_label");
+                            if let Ok(lbl) = tokio::fs::read_to_string(hw_dir.join(lbl_name)).await {
+                                if lbl.to_ascii_lowercase().contains("heatpipe") {
+                                    if let Ok(raw) = tokio::fs::read_to_string(f.path()).await {
+                                        if let Ok(uw) = raw.trim().parse::<f64>() {
+                                            heatpipe_watts = Some((uw / 1_000_000.0) as f32);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let plat = tokio::fs::read_to_string("/sys/firmware/acpi/platform_profile")
             .await
             .ok();
-        parse_linux_sysfs_power_thermal(
+        let snap = parse_linux_sysfs_power_thermal(
             ac_online.as_deref(),
             bat_status.as_deref(),
             bat_cap.as_deref(),
             &temps,
             plat.as_deref(),
-        )
+        );
+        apply_heatpipe_power_watts(snap, heatpipe_watts)
     }
 
     #[cfg(target_os = "windows")]
@@ -989,6 +1059,118 @@ pub async fn poll_host_power_thermal() -> PowerThermalSnapshot {
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         PowerThermalSnapshot::default()
+    }
+}
+
+/// Live per-process CPU% (0..=100 normalized across cores) and resident RAM (MiB) for `mpv`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ProcessResourceSnapshot {
+    pub cpu_pct: Option<f32>,
+    pub rss_mb: Option<u32>,
+}
+
+/// Parse `(utime + stime)` clock ticks from Linux `/proc/<pid>/stat`.
+pub fn parse_linux_proc_stat_ticks(stat_line: &str) -> Option<u64> {
+    let close = stat_line.rfind(')')?;
+    let rest = stat_line.get(close + 1..)?.trim();
+    let mut fields = rest.split_whitespace();
+    // After `)`, field 0 is state (3rd column); utime=11, stime=12.
+    let utime = fields.nth(11)?.parse::<u64>().ok()?;
+    let stime = fields.next()?.parse::<u64>().ok()?;
+    Some(utime.saturating_add(stime))
+}
+
+/// Parse `VmRSS` in MiB from Linux `/proc/<pid>/status`.
+pub fn parse_linux_proc_status_rss_mb(status_text: &str) -> Option<u32> {
+    for line in status_text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            return Some(((kb + 512) / 1024) as u32);
+        }
+    }
+    None
+}
+
+/// Stateful per-session sampler tracking real `mpv` CPU% delta and RSS memory.
+#[derive(Debug, Default)]
+pub struct ProcessResourceSampler {
+    #[cfg(target_os = "linux")]
+    prev_ticks: Option<(u64, std::time::Instant)>,
+}
+
+impl ProcessResourceSampler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn sample(&mut self, pid: u32) -> ProcessResourceSnapshot {
+        if pid == 0 {
+            return ProcessResourceSnapshot::default();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let stat_path = format!("/proc/{pid}/stat");
+            let status_path = format!("/proc/{pid}/status");
+            let stat_raw = tokio::fs::read_to_string(&stat_path).await.ok();
+            let status_raw = tokio::fs::read_to_string(&status_path).await.ok();
+            let rss_mb = status_raw
+                .as_deref()
+                .and_then(parse_linux_proc_status_rss_mb);
+            let now = std::time::Instant::now();
+            let cpu_pct = if let Some(ticks) =
+                stat_raw.as_deref().and_then(parse_linux_proc_stat_ticks)
+            {
+                let out = if let Some((prev_t, prev_at)) = self.prev_ticks {
+                    let dt = now.duration_since(prev_at).as_secs_f64();
+                    if dt > 0.15 {
+                        let d_ticks = ticks.saturating_sub(prev_t) as f64;
+                        let cores = std::thread::available_parallelism()
+                            .map(|n| n.get() as f64)
+                            .unwrap_or(4.0)
+                            .max(1.0);
+                        // Linux USER_HZ is 100 ticks/sec across x86_64 and aarch64.
+                        let pct = ((d_ticks / 100.0) / (dt * cores)) * 100.0;
+                        Some(pct.clamp(0.0, 100.0) as f32)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                self.prev_ticks = Some((ticks, now));
+                out
+            } else {
+                None
+            };
+            ProcessResourceSnapshot { cpu_pct, rss_mb }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let out = tokio::process::Command::new("ps")
+                .args(["-p", &pid.to_string(), "-o", "%cpu=,rss="])
+                .output()
+                .await
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            let mut parts = out.split_whitespace();
+            let raw_cpu = parts.next().and_then(|s| s.parse::<f32>().ok());
+            let cores = std::thread::available_parallelism()
+                .map(|n| n.get() as f32)
+                .unwrap_or(4.0)
+                .max(1.0);
+            let cpu_pct = raw_cpu.map(|c| (c / cores).clamp(0.0, 100.0));
+            let rss_mb = parts
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|kb| ((kb + 512) / 1024) as u32);
+            ProcessResourceSnapshot { cpu_pct, rss_mb }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = pid;
+            ProcessResourceSnapshot::default()
+        }
     }
 }
 
@@ -1093,8 +1275,10 @@ mod tests {
         );
         assert_eq!(asahi.gpu_vendor, GpuVendor::Apple);
         assert_eq!(asahi.recommended_hwdec, "auto-safe");
-        assert_eq!(asahi.recommended_gpu_api, "auto");
+        assert_eq!(asahi.recommended_gpu_api, "opengl");
         assert!(!asahi.hw_av1_decode);
+        assert!(!asahi.hw_vp9_decode);
+        assert!(!asahi.hw_hevc_decode);
         assert!(asahi.is_laptop_or_handheld);
     }
 
@@ -1183,5 +1367,22 @@ mod tests {
         assert!(!dev.decode_summary().is_empty());
         let caps = detect_player_capabilities();
         assert!(!caps.inspector_summary().is_empty());
+    }
+
+    #[test]
+    fn test_parse_linux_proc_stat_and_rss() {
+        let stat = "12345 (mpv video) S 100 12345 100 0 -1 4194304 1000 0 0 0 420 80 0 0 20 0 12 0 999";
+        assert_eq!(parse_linux_proc_stat_ticks(stat), Some(500));
+        let status = "Name:\tmpv\nVmSize:\t 987654 kB\nVmRSS:\t  204800 kB\nThreads:\t12\n";
+        assert_eq!(parse_linux_proc_status_rss_mb(status), Some(200));
+
+        // Apple Silicon Asahi battery-only 34C reading upgraded accurately by Heatpipe Power W
+        let cool_batt = parse_linux_sysfs_power_thermal(Some("1"), None, Some("80"), &[34_000], None);
+        assert_eq!(cool_batt.thermal_level, ThermalLevel::Nominal);
+        let warm_m2 = apply_heatpipe_power_watts(cool_batt, Some(7.2));
+        assert_eq!(warm_m2.thermal_level, ThermalLevel::Fair);
+        assert_eq!(warm_m2.heatpipe_watts, Some(7.2));
+        let hot_m2 = apply_heatpipe_power_watts(cool_batt, Some(11.5));
+        assert_eq!(hot_m2.thermal_level, ThermalLevel::Serious);
     }
 }

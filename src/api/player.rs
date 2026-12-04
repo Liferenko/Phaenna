@@ -2,8 +2,9 @@
 
 use crate::api::ytdlp::SelectedStreamPair;
 use crate::config::{
-    AudioChannelMode, Config, DubPreference, LiveStreamMode, ManualMasteringConfig, MotionMode,
-    NetworkMode, PerformanceMode, PictureGrade, Player, VideoShaderMode, EQ_BAND_FREQS_HZ,
+    AudioChannelMode, AudioEqPreset, Config, ContentProfile, DebandTier, DubPreference,
+    GlslStageMode, GpuScalerMode, LiveStreamMode, ManualMasteringConfig, MotionMode, NetworkMode,
+    PerformanceMode, PictureGrade, PicturePreset, Player, VideoShaderMode, EQ_BAND_FREQS_HZ,
 };
 use crate::error::{AppError, Result};
 use crate::services::shaders::{
@@ -344,7 +345,173 @@ pub struct PlayOptions {
     pub loading_channel: String,
     pub loading_quality: String,
     pub picture: PictureGrade,
+    pub picture_preset: PicturePreset,
+    pub audio_eq_preset: AudioEqPreset,
+    pub content_profile: Option<ContentProfile>,
+    pub is_sprout: bool,
     pub direct_stream: Option<SelectedStreamPair>,
+}
+
+/// Resolve a crisp UI sans-serif font with uniform full-height Latin digits (`0-9`) so
+/// `libass` never picks an Arabic/RTL/CJK fallback font for ASCII numerals when `sans-serif`
+/// has a non-Latin `<prefer>` rule in fontconfig.
+pub fn resolve_hud_font_family() -> &'static str {
+    static HUD_FONT: OnceLock<String> = OnceLock::new();
+    HUD_FONT
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            {
+                "Helvetica Neue".to_string()
+            }
+            #[cfg(target_os = "windows")]
+            {
+                "Segoe UI".to_string()
+            }
+            #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+            {
+                for candidate in [
+                    "Noto Sans",
+                    "Inter",
+                    "Adwaita Sans",
+                    "Liberation Sans",
+                    "DejaVu Sans",
+                    "Ubuntu",
+                    "Cantarell",
+                ] {
+                    if let Ok(out) = std::process::Command::new("fc-match")
+                        .args(["--format=%{family}", &format!("{candidate}:lang=und")])
+                        .output()
+                    {
+                        if out.status.success() {
+                            let matched = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            if matched.eq_ignore_ascii_case(candidate) {
+                                return candidate.to_string();
+                            }
+                        }
+                    }
+                }
+                "Noto Sans".to_string()
+            }
+        })
+        .as_str()
+}
+
+/// Concise preset labels shared between initial `--script-opts` and live IPC `SyncHudPresets`.
+pub struct HudPresetLabels {
+    pub pic_preset: String,
+    pub audio_preset: String,
+    pub shader_preset: String,
+    pub perf_badge: String,
+    pub mode_lbl: String,
+    pub profile_lbl: String,
+    pub scaler_lbl: String,
+    pub deband_lbl: String,
+    pub ui_mode: String,
+    pub sub_lbl: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_hud_preset_labels(
+    picture_preset: PicturePreset,
+    audio_eq_preset: AudioEqPreset,
+    audio_loudnorm: bool,
+    shader_mode: VideoShaderMode,
+    performance_mode: PerformanceMode,
+    content_profile: Option<ContentProfile>,
+    eff_master: ManualMasteringConfig,
+    is_sprout: bool,
+    subtitles_enabled: bool,
+    sub_lang: Option<&str>,
+) -> HudPresetLabels {
+    let eff_perf_mode = if is_sprout && performance_mode == PerformanceMode::Manual {
+        PerformanceMode::Balanced
+    } else {
+        performance_mode
+    };
+    let ui_mode = if is_sprout { "sprout" } else { "savage" }.to_string();
+    let sub_lbl = if !subtitles_enabled {
+        "Off".to_string()
+    } else {
+        let code = sub_lang.unwrap_or("en").trim();
+        if code.is_empty() {
+            "On".to_string()
+        } else {
+            crate::api::subtitles::subtitle_language_name(code).to_string()
+        }
+    };
+    let pic_preset = if is_sprout {
+        "Standard".to_string()
+    } else {
+        picture_preset.label().to_string()
+    };
+    let audio_preset = if audio_loudnorm {
+        format!("{} · Night Audio", audio_eq_preset.label())
+    } else {
+        audio_eq_preset.label().to_string()
+    };
+    let shader_preset = if is_sprout {
+        if eff_perf_mode == PerformanceMode::Efficient
+            || shader_mode == VideoShaderMode::Off
+            || eff_master.glsl_stage == GlslStageMode::Off
+        {
+            "Battery Saver (Off)".to_string()
+        } else if eff_perf_mode == PerformanceMode::Quality {
+            "Sharp 4K Enhancement".to_string()
+        } else {
+            "Balanced Enhancement".to_string()
+        }
+    } else if shader_mode == VideoShaderMode::Off
+        || eff_master.glsl_stage == GlslStageMode::Off
+    {
+        "Off (Original)".to_string()
+    } else {
+        match shader_mode {
+            VideoShaderMode::Reference4K => "Reference 4K",
+            VideoShaderMode::NeuralCinema => "Neural 4K",
+            VideoShaderMode::Anime4K => "Anime Sharp",
+            VideoShaderMode::Balanced => "Balanced Clean",
+            VideoShaderMode::Off => "Off (Original)",
+        }
+        .to_string()
+    };
+    let mode_lbl = match eff_perf_mode {
+        PerformanceMode::Efficient => "Eco",
+        PerformanceMode::Balanced => "Balanced",
+        PerformanceMode::Quality => "Quality",
+        PerformanceMode::Manual => "Custom",
+    }
+    .to_string();
+    let profile_lbl = if is_sprout {
+        String::new()
+    } else {
+        content_profile
+            .map(|p| p.label().to_string())
+            .unwrap_or_default()
+    };
+    let scaler_lbl = match eff_master.gpu_scaler {
+        GpuScalerMode::Spline36 => "Spline36",
+        GpuScalerMode::EwaLanczos => "EWA Lanczos",
+        GpuScalerMode::EwaLanczosSharp => "EWA Sharp",
+    }
+    .to_string();
+    let deband_lbl = match eff_master.deband {
+        DebandTier::Off => "OFF",
+        DebandTier::OnePassCool => "1-Pass",
+        DebandTier::ThreePassStudio => "Studio",
+    }
+    .to_string();
+    HudPresetLabels {
+        pic_preset,
+        audio_preset,
+        shader_preset,
+        perf_badge: eff_perf_mode.short_badge().to_string(),
+        mode_lbl,
+        profile_lbl,
+        scaler_lbl,
+        deband_lbl,
+        ui_mode,
+        sub_lbl,
+    }
 }
 
 const LOUDNORM_NODE: &str = "dynaudnorm=f=50:g=7:p=0.9";
@@ -1140,26 +1307,46 @@ local perf_mode = mp.get_opt("phaenna_perf") or "BAL"
 local base_grain = tonumber(mp.get_opt("phaenna_grain") or "0.008") or 0.008
 local has_shader_opts = (mp.get_opt("phaenna_shader_opts") or "1") == "1"
 local motion_mode = mp.get_opt("phaenna_motion") or "cadence"
+local user_deband_enabled = (mp.get_opt("phaenna_deband") or "1") == "1"
+local user_hdr_peak_enabled = (mp.get_opt("phaenna_hdr_peak") or "0") == "1"
+local hud_pic_preset = mp.get_opt("phaenna_pic_preset") or "Neutral"
+local hud_audio_preset = mp.get_opt("phaenna_audio_preset") or "Flat"
+local hud_shader_preset = mp.get_opt("phaenna_shader_preset") or "Guided 4:4:4"
+local hud_scaler_lbl = mp.get_opt("phaenna_scaler") or "Spline36"
+local hud_deband_lbl = mp.get_opt("phaenna_deband_lbl") or "1-Pass"
+local hud_mode_lbl = mp.get_opt("phaenna_mode_lbl") or "Balanced"
+local hud_profile_lbl = mp.get_opt("phaenna_profile_lbl") or ""
+local hud_ui_mode = mp.get_opt("phaenna_ui_mode") or "savage"
+local hud_sub_lbl = mp.get_opt("phaenna_sub_lbl") or "Off"
+local hud_font = esc_ass(mp.get_opt("phaenna_hud_font") or "Noto Sans")
+local hud_fn = "\\fn" .. hud_font
+local host_ram_gb = tonumber(mp.get_opt("phaenna_ram_gb") or "8") or 8
+local hud_pic_bypass = false
 local device_lbl = esc_ass(mp.get_opt("phaenna_device") or "Host Auto")
 
 local host_on_battery = false
 local host_batt_pct = nil
 local host_therm_tier = 0
 local host_temp_c = nil
+local host_mpv_cpu_pct = nil
+local host_mpv_rss_mb = nil
+local host_heatpipe_w = nil
+local user_eq_sharp = tonumber(mp.get_opt("phaenna_eq_sharp") or "0") or 0.0
+local user_eq_sharp_int = tonumber(mp.get_opt("phaenna_eq_sharp_int") or "0") or 0
 
 local gov_tier = 0
-local last_drops = 0
 local last_step_up_time = 0
 local live_bpp = 0.0
+local smooth_bpp = nil
 local live_scale_ratio = 1.0
 local live_deb_amt = 0.25
 local live_grain_amt = base_grain
 local live_cadence_on = false
 local live_gov_reason = "COOL"
+local last_deb_bucket = nil
 
 local prev_shader_opts = nil
 local prev_deband = nil
-local prev_deband_iters = nil
 local prev_interp = nil
 local prev_sync = nil
 local prev_peak = nil
@@ -1175,28 +1362,59 @@ local function set_prop_diff(cache_val, prop, new_val, is_bool)
 end
 
 local function governor_tier_badge()
-    if gov_mode == "off" then return "GOV: OFF" end
-    if gov_tier == 3 then return "GOV: PiP/MIN SLEEP" end
-    if gov_tier == 2 then return "GOV: TIER 2 THROTTLE" end
-    if gov_tier == 1 then return "GOV: TIER 1 COOL" end
-    return "GOV: TIER 0 · OPTIMAL"
+    if gov_mode == "off" then return "MANUAL" end
+    if gov_tier == 3 then return "POWER SAVER" end
+    if gov_tier == 2 then return "COOLING DOWN" end
+    if gov_tier == 1 then return "COOLING" end
+    return "OPTIMAL"
+end
+
+-- Evaluate cadence lock using stable container-fps (never noisy estimated-vf-fps)
+-- so video-sync never flips mid-playback and resets the A/V clock.
+local function sync_motion_cadence()
+    if gov_mode == "off" or perf_mode == "ECO" then return end
+    local minimized = mp.get_property_bool("window-minimized", false)
+    if motion_mode == "cadence" then
+        local c_fps = mp.get_property_number("container-fps", 0) or 0
+        if c_fps <= 0 then c_fps = mp.get_property_number("estimated-vf-fps", 0) or 0 end
+        local disp_fps = mp.get_property_number("display-fps", 0) or 0
+        local ratio = (disp_fps > 0 and c_fps > 0) and (disp_fps / c_fps) or 1.0
+        local nearest = math.max(1.0, math.floor(ratio + 0.5))
+        local is_integer_cadence = (math.abs(ratio - nearest) / nearest) <= 0.018
+        local want_interp = (not is_integer_cadence) and (not pip_active) and (not minimized) and (gov_tier == 0)
+        live_cadence_on = want_interp
+        local sync_mode = want_interp and "display-resample" or "audio"
+        prev_sync = set_prop_diff(prev_sync, "video-sync", sync_mode, false)
+        prev_interp = set_prop_diff(prev_interp, "interpolation", want_interp, true)
+    elseif motion_mode == "smooth120" then
+        local want_smooth = (not pip_active) and (not minimized) and (gov_tier < 2)
+        live_cadence_on = want_smooth
+        prev_sync = set_prop_diff(prev_sync, "video-sync", want_smooth and "display-resample" or "audio", false)
+        prev_interp = set_prop_diff(prev_interp, "interpolation", want_smooth, true)
+    end
 end
 
 local function governor_tick()
     local vw = mp.get_property_number("width", 0) or 0
     local vh = mp.get_property_number("height", 0) or 0
-    local fps = mp.get_property_number("estimated-vf-fps", 0) or 0
-    if fps <= 0 then fps = mp.get_property_number("container-fps", 0) or 0 end
+    local fps = mp.get_property_number("container-fps", 0) or 0
+    if fps <= 0 then fps = mp.get_property_number("estimated-vf-fps", 0) or 0 end
     local vbit = mp.get_property_number("video-bitrate", 0) or 0
-    local disp_fps = mp.get_property_number("display-fps", 0) or 0
     local osd_w = mp.get_property_number("osd-width", 0) or 0
     local sig_peak = mp.get_property_number("video-params/sig-peak", 1.0) or 1.0
     local pixfmt = tostring(mp.get_property("video-params/pixelformat", "") or ""):lower()
 
     if vw > 0 and vh > 0 and fps > 0 and vbit > 0 then
-        live_bpp = vbit / (vw * vh * fps)
+        local inst_bpp = vbit / (vw * vh * fps)
+        -- Slow EMA prevents VBR bitrate spikes from thrashing shader uniforms
+        if smooth_bpp == nil then
+            smooth_bpp = inst_bpp
+        else
+            smooth_bpp = smooth_bpp * 0.78 + inst_bpp * 0.22
+        end
+        live_bpp = smooth_bpp
     else
-        live_bpp = 0.085
+        live_bpp = smooth_bpp or 0.085
     end
     live_scale_ratio = (vw > 0 and osd_w > 0) and (osd_w / vw) or 1.0
 
@@ -1206,10 +1424,7 @@ local function governor_tick()
     end
 
     local minimized = mp.get_property_bool("window-minimized", false)
-    local drops_now = (mp.get_property_number("decoder-frame-drop-count", 0) or 0)
-                    + (mp.get_property_number("frame-drop-count", 0) or 0)
-    local drop_delta = math.max(0, drops_now - last_drops)
-    last_drops = drops_now
+    local prev_tier = gov_tier
 
     local want_tier = 0
     live_gov_reason = "Optimal"
@@ -1220,10 +1435,9 @@ local function governor_tick()
         want_tier = 0
         live_gov_reason = "Max Lock"
     else
-        if drop_delta >= 3 then
-            want_tier = math.max(want_tier, 2)
-            live_gov_reason = "Drop Guard"
-        end
+        -- Never trigger a tier bounce from transient frame drops (which caused a
+        -- drop -> recompile -> recover -> drop feedback loop). Respond only to
+        -- real host thermal/battery pressure or minimized/PiP state.
         if host_therm_tier >= 2 then
             want_tier = math.max(want_tier, 2)
             live_gov_reason = "Thermal Guard"
@@ -1238,8 +1452,8 @@ local function governor_tick()
         gov_tier = want_tier
         last_step_up_time = now_t
     elseif want_tier < gov_tier then
-        if want_tier == 0 and gov_tier < 3 and (now_t - last_step_up_time) < 6.0 then
-            -- 6-second hysteresis prevents rapid thermal oscillation
+        if want_tier < 2 and gov_tier == 2 and (now_t - last_step_up_time) < 20.0 then
+            -- 20-second cooldown prevents thermal oscillation & pipeline rebuilds
         else
             gov_tier = want_tier
         end
@@ -1258,16 +1472,24 @@ local function governor_tick()
     elseif perf_mode == "ECO" or pip_active then
         deb = 0.0; det = 0.0; cas = pip_active and 0.12 or 0.14; grn = 0.0
     else
-        -- Clean high-BPP 4K needs zero blurring; starved 1080p gets strong deblock
-        if live_bpp >= 0.14 then
-            deb = 0.00
-        elseif live_bpp >= 0.09 then
-            deb = 0.22
-        elseif live_bpp >= 0.06 then
-            deb = 0.36
+        -- Hysteresis around BPP thresholds prevents oscillating deblock_amt on VBR streams
+        local b = last_deb_bucket
+        if b == nil then
+            if live_bpp >= 0.14 then b = 0
+            elseif live_bpp >= 0.09 then b = 1
+            elseif live_bpp >= 0.06 then b = 2
+            else b = 3 end
         else
-            deb = 0.56
+            if b == 0 and live_bpp < 0.125 then b = 1
+            elseif b == 1 and live_bpp >= 0.155 then b = 0
+            elseif b == 1 and live_bpp < 0.078 then b = 2
+            elseif b == 2 and live_bpp >= 0.102 then b = 1
+            elseif b == 2 and live_bpp < 0.050 then b = 3
+            elseif b == 3 and live_bpp >= 0.070 then b = 2
+            end
         end
+        last_deb_bucket = b
+        deb = (b == 0 and 0.00) or (b == 1 and 0.22) or (b == 2 and 0.36) or 0.56
         if gov_tier >= 2 then deb = deb * 0.5 end
 
         if perf_mode == "MAX" then
@@ -1281,7 +1503,7 @@ local function governor_tick()
 
         if gov_tier < 2 then
             grn = base_grain
-            if (not is_10bit) and live_bpp < 0.08 and grn > 0 then
+            if (not is_10bit) and live_bpp < 0.075 and grn > 0 then
                 grn = math.min(0.016, grn + 0.002)
             end
         end
@@ -1291,45 +1513,29 @@ local function governor_tick()
     live_grain_amt = grn
 
     if has_shader_opts then
+        local eq_s = (minimized or hud_pic_bypass) and 0.0 or user_eq_sharp
         local opts_str = string.format(
-            "deblock_amt=%.2f,cas_amt=%.2f,detail_lift=%.2f,grain_amt=%.3f",
-            deb, cas, det, grn
+            "deblock_amt=%.2f,cas_amt=%.2f,detail_lift=%.2f,grain_amt=%.3f,eq_sharp=%.2f",
+            deb, cas, det, grn, eq_s
         )
         prev_shader_opts = set_prop_diff(prev_shader_opts, "glsl-shader-opts", opts_str, false)
     end
 
+    -- Respect user's explicit deband & hdr-compute-peak choices and NEVER toggle
+    -- pipeline-recompiling properties on VBR bitrate fluctuations mid-playback.
     if perf_mode ~= "ECO" then
-        local want_deband = (not minimized)
+        local want_deband = user_deband_enabled
+            and (not minimized)
             and (not pip_active)
             and (gov_tier < 2)
-            and (not (is_10bit and live_bpp >= 0.14))
         local deband_s = want_deband and "yes" or "no"
         prev_deband = set_prop_diff(prev_deband, "deband", deband_s, false)
-        if want_deband then
-            local iters = (perf_mode == "MAX" and live_bpp < 0.10 and gov_tier == 0) and 2 or 1
-            if prev_deband_iters ~= iters then
-                mp.set_property_number("deband-iterations", iters)
-                prev_deband_iters = iters
-            end
-        end
 
-        local want_peak = (is_hdr and gov_tier == 0) and "yes" or "no"
+        local want_peak = (user_hdr_peak_enabled and is_hdr and gov_tier == 0) and "yes" or "no"
         prev_peak = set_prop_diff(prev_peak, "hdr-compute-peak", want_peak, false)
 
-        if motion_mode == "cadence" then
-            local ratio = (disp_fps > 0 and fps > 0) and (disp_fps / fps) or 1.0
-            local nearest = math.max(1.0, math.floor(ratio + 0.5))
-            local is_integer_cadence = (math.abs(ratio - nearest) / nearest) <= 0.018
-            local want_interp = (not is_integer_cadence) and (not pip_active) and (not minimized) and (gov_tier == 0)
-            live_cadence_on = want_interp
-            local sync_mode = want_interp and "display-resample" or "audio"
-            prev_sync = set_prop_diff(prev_sync, "video-sync", sync_mode, false)
-            prev_interp = set_prop_diff(prev_interp, "interpolation", want_interp, true)
-        elseif motion_mode == "smooth120" then
-            local want_smooth = (not pip_active) and (not minimized) and (gov_tier < 2)
-            live_cadence_on = want_smooth
-            prev_sync = set_prop_diff(prev_sync, "video-sync", want_smooth and "display-resample" or "audio", false)
-            prev_interp = set_prop_diff(prev_interp, "interpolation", want_smooth, true)
+        if gov_tier ~= prev_tier then
+            sync_motion_cadence()
         end
     end
 end
@@ -1345,7 +1551,8 @@ local function cycle_governor_mode()
         gov_mode = "auto"
     end
     governor_tick()
-    mp.osd_message("◈ Dynamic Governor: " .. string.upper(gov_mode) .. " (" .. live_gov_reason .. ")", 2.2)
+    sync_motion_cadence()
+    mp.osd_message("◈ Auto-Tune: " .. string.upper(gov_mode) .. " (" .. live_gov_reason .. ")", 2.2)
 end
 
 mp.add_forced_key_binding("g", "phaenna-cycle-governor", cycle_governor_mode)
@@ -1353,21 +1560,54 @@ mp.register_script_message("phaenna-set-governor", function(mode)
     if mode and mode ~= "" then
         gov_mode = mode
         governor_tick()
+        sync_motion_cadence()
     end
 end)
-mp.register_script_message("phaenna-host-thermal", function(batt_s, pct_s, tier_s, temp_s)
+mp.register_script_message("phaenna-set-deband", function(enabled_s)
+    user_deband_enabled = (enabled_s == "1" or enabled_s == "true" or enabled_s == "yes")
+    prev_deband = nil
+    governor_tick()
+end)
+mp.register_script_message("phaenna-set-hdr-peak", function(enabled_s)
+    user_hdr_peak_enabled = (enabled_s == "1" or enabled_s == "true" or enabled_s == "yes")
+    prev_peak = nil
+    governor_tick()
+end)
+mp.register_script_message("phaenna-set-eq-sharp", function(val_f, val_i)
+    user_eq_sharp = tonumber(val_f or "0") or 0.0
+    user_eq_sharp_int = tonumber(val_i or "0") or 0
+    prev_shader_opts = nil
+    governor_tick()
+    if hud_visible then render_info_hud() end
+end)
+mp.register_script_message("phaenna-host-thermal", function(batt_s, pct_s, tier_s, temp_s, cpu_s, rss_s, watts_s)
     host_on_battery = (batt_s == "1" or batt_s == "true")
     host_batt_pct = tonumber(pct_s or "")
     host_therm_tier = tonumber(tier_s or "0") or 0
     host_temp_c = tonumber(temp_s or "")
+    local c_val = tonumber(cpu_s or "")
+    if c_val ~= nil then host_mpv_cpu_pct = c_val end
+    local r_val = tonumber(rss_s or "")
+    if r_val ~= nil then host_mpv_rss_mb = r_val end
+    local w_val = tonumber(watts_s or "")
+    if w_val ~= nil then host_heatpipe_w = w_val end
     governor_tick()
 end)
 
 mp.add_periodic_timer(2.0, governor_tick)
-mp.register_event("file-loaded", governor_tick)
+mp.observe_property("display-fps", "number", function()
+    sync_motion_cadence()
+end)
+mp.register_event("file-loaded", function()
+    smooth_bpp = nil
+    last_deb_bucket = nil
+    governor_tick()
+    sync_motion_cadence()
+end)
 
 -- =============================================================================
--- Multi-Color Curated Bento Video Info HUD ([i] 6s / [I] Pinned 1Hz)
+-- Multi-Color Curated Bento Video Info HUD ([i] 6s / [I] Pinned 2Hz)
+-- Active Presets + Dynamic Resource & Thermal Budget Bar Charts
 -- =============================================================================
 local hud_visible = false
 local hud_pinned = false
@@ -1386,6 +1626,133 @@ local function fmt_clock(s)
     return string.format("%02d:%02d", m, sec)
 end
 
+local function clamp_pct(v)
+    if v < 0 then return 0 end
+    if v > 100 then return 100 end
+    return math.floor(v + 0.5)
+end
+
+local function meter_color(pct)
+    if pct >= 79 then return "&H5E3FF4&" end
+    if pct >= 56 then return "&H24BFFB&" end
+    return "&H99D334&"
+end
+
+local function draw_meter(parts, x, y, bar_w, bar_h, pct, col, label, readout)
+    local p = clamp_pct(pct)
+    local fill_w = math.floor((bar_w * p) / 100)
+    if p > 0 and fill_w < 5 then fill_w = 5 end
+    local t1 = math.floor(bar_w * 0.25)
+    local t2 = math.floor(bar_w * 0.50)
+    local t3 = math.floor(bar_w * 0.75)
+    -- Crisp high-contrast label with uniform font family & sizing
+    table.insert(parts, string.format(
+        "{\\an7\\pos(%d,%d)%s\\bord0\\shad0\\fs16\\b1\\1c&HFAF4F0&}%s",
+        x, y - 2, hud_fn, label
+    ))
+    local bx = x + 132
+    -- Track background
+    table.insert(parts, string.format(
+        "{\\an7\\pos(%d,%d)\\bord0\\shad0\\1c&H2B2420&\\p1}m 0 0 l %d 0 l %d %d l 0 %d{\\p0}",
+        bx, y + 1, bar_w, bar_w, bar_h, bar_h
+    ))
+    -- Dynamic fill
+    if fill_w > 0 then
+        table.insert(parts, string.format(
+            "{\\an7\\pos(%d,%d)\\bord0\\shad0\\1c%s\\p1}m 0 0 l %d 0 l %d %d l 0 %d{\\p0}",
+            bx, y + 1, col, fill_w, fill_w, bar_h, bar_h
+        ))
+    end
+    -- Subtle 25% / 50% / 75% reference ticks
+    table.insert(parts, string.format(
+        "{\\an7\\pos(%d,%d)\\bord0\\shad0\\1c&H100C09&\\1a&H60&\\p1}" ..
+        "m %d 0 l %d 0 l %d %d l %d %d " ..
+        "m %d 0 l %d 0 l %d %d l %d %d " ..
+        "m %d 0 l %d 0 l %d %d l %d %d{\\p0}",
+        bx, y + 1,
+        t1, t1 + 1, t1 + 1, bar_h, t1, bar_h,
+        t2, t2 + 1, t2 + 1, bar_h, t2, bar_h,
+        t3, t3 + 1, t3 + 1, bar_h, t3, bar_h
+    ))
+    -- Fixed-column bold percentage + plain-English status label (uniform lining digits)
+    table.insert(parts, string.format(
+        "{\\an7\\pos(%d,%d)%s\\bord0\\shad0\\fs17\\b1\\1c%s}%d%%",
+        bx + bar_w + 14, y - 3, hud_fn, col, p
+    ))
+    table.insert(parts, string.format(
+        "{\\an7\\pos(%d,%d)%s\\bord0\\shad0\\fs16\\b0\\1c&HEDE7E2&}%s",
+        bx + bar_w + 76, y - 2, hud_fn, readout
+    ))
+end
+
+local function measure_vo_passes()
+    local vp = mp.get_property_native("vo-passes")
+    if not vp then return nil, nil, nil end
+    local fresh = vp["fresh"]
+    if type(fresh) ~= "table" then return nil, nil, nil end
+    local total_ns = 0
+    local shader_ns = 0
+    local piceq_ns = 0
+    for _, pass in ipairs(fresh) do
+        local ns = (type(pass) == "table") and (pass["avg"] or pass["last"] or 0) or 0
+        if ns > 0 then
+            total_ns = total_ns + ns
+            local d = tostring(pass["desc"] or ""):lower()
+            if d:find("phaenna") or d:find("artcnn") or d:find("fsrcnn") or d:find("anime4k") or d:find("user") or d:find("hook") then
+                shader_ns = shader_ns + ns
+            elseif d:find("sharpen") or d:find("color") or d:find("tone") or d:find("dither") then
+                piceq_ns = piceq_ns + ns
+            end
+        end
+    end
+    if total_ns <= 0 then return nil, nil, nil end
+    return total_ns / 1e6, shader_ns / 1e6, piceq_ns / 1e6
+end
+
+local function measure_picture_eq(mpix_s)
+    local bri = math.floor((mp.get_property_number("brightness", 0) or 0) + 0.5)
+    local con = math.floor((mp.get_property_number("contrast", 0) or 0) + 0.5)
+    local sat = math.floor((mp.get_property_number("saturation", 0) or 0) + 0.5)
+    local gam = math.floor((mp.get_property_number("gamma", 0) or 0) + 0.5)
+    local hue = math.floor((mp.get_property_number("hue", 0) or 0) + 0.5)
+    local shp_f = mp.get_property_number("sharpen", 0) or 0
+    local native_shp = math.floor(shp_f * 50.0 + (shp_f >= 0 and 0.5 or -0.5))
+    local fused_shp = (native_shp == 0 and user_eq_sharp_int ~= 0)
+    local shp = (native_shp ~= 0) and native_shp or user_eq_sharp_int
+
+    local deltas = {}
+    if bri ~= 0 then table.insert(deltas, string.format("B%+d", bri)) end
+    if con ~= 0 then table.insert(deltas, string.format("C%+d", con)) end
+    if sat ~= 0 then table.insert(deltas, string.format("S%+d", sat)) end
+    if gam ~= 0 then table.insert(deltas, string.format("G%+d", gam)) end
+    if hue ~= 0 then table.insert(deltas, string.format("H%+d", hue)) end
+    if shp ~= 0 then table.insert(deltas, string.format("Sh%+d", shp)) end
+
+    local active_color = (bri ~= 0 or con ~= 0 or sat ~= 0 or gam ~= 0 or hue ~= 0)
+    local active_native_sharpen = (native_shp ~= 0)
+    local cost_pct = 0
+    local detail = "Pass-through"
+    if hud_pic_bypass then
+        cost_pct = 0
+        detail = "Bypassed"
+    elseif not active_color and shp == 0 then
+        cost_pct = 0
+        detail = "Neutral (0%)"
+    else
+        local res_scale = math.max(0.55, math.min(2.2, mpix_s / 124.0))
+        if active_color then cost_pct = cost_pct + 2.5 * math.min(1.5, res_scale) end
+        if active_native_sharpen then
+            -- Separate mpv unsharp-mask pass (only when fused GLSL shader is inactive)
+            cost_pct = cost_pct + (5.5 + math.min(4.0, math.abs(native_shp) * 0.15)) * res_scale
+        elseif fused_shp then
+            -- Folded into 5-tap fused RCAS pass: virtually zero extra GPU pass cost
+            cost_pct = cost_pct + 1.0
+        end
+        detail = table.concat(deltas, " ")
+    end
+    return clamp_pct(cost_pct), detail, active_native_sharpen
+end
+
 local function hide_info_hud()
     hud_visible = false
     hud_pinned = false
@@ -1400,7 +1767,7 @@ local function render_info_hud()
         return
     end
     local mtitle = esc_ass(mp.get_property("media-title", title))
-    if #mtitle > 68 then mtitle = string.sub(mtitle, 1, 65) .. "..." end
+    if #mtitle > 66 then mtitle = string.sub(mtitle, 1, 63) .. "..." end
 
     local pos = mp.get_property_number("time-pos", 0) or 0
     local dur = mp.get_property_number("duration", 0) or 0
@@ -1409,111 +1776,365 @@ local function render_info_hud()
     local vw = mp.get_property_number("width", 0) or 0
     local vh = mp.get_property_number("height", 0) or 0
     local fps = mp.get_property_number("estimated-vf-fps", 0) or 0
-    local disp_fps = mp.get_property_number("display-fps", 0) or 0
+    if fps <= 0 then fps = mp.get_property_number("container-fps", 30) or 30 end
+    local disp_fps = mp.get_property_number("display-fps", 60) or 60
     local vcodec = esc_ass(mp.get_property("video-codec", "—")):upper()
     local vbit = mp.get_property_number("video-bitrate", 0) or 0
     local hwdec = esc_ass(mp.get_property("hwdec-current", ""))
+    local hw_on = (hwdec ~= "" and hwdec ~= "no")
     local drops = (mp.get_property_number("decoder-frame-drop-count", 0) or 0) + (mp.get_property_number("frame-drop-count", 0) or 0)
     local cm = esc_ass(mp.get_property("video-params/colormatrix", "auto"))
 
-    local acodec = esc_ass(mp.get_property("audio-codec-name", mp.get_property("audio-codec", "—"))):upper()
-    local abit = mp.get_property_number("audio-bitrate", 0) or 0
     local sr = mp.get_property_number("audio-params/samplerate", 0) or 0
     local ch_n = mp.get_property_number("audio-params/channel-count", 2) or 2
     local vol = mp.get_property_number("volume", 100) or 100
     local muted = mp.get_property_bool("mute", false)
-    local af_s = esc_ass(mp.get_property("af", ""))
+    local glsl_list = mp.get_property_native("glsl-shaders")
+    local glsl_count = (type(glsl_list) == "table") and #glsl_list or 0
+    local deband_on = mp.get_property_bool("deband", false)
+    local scaler_live = esc_ass(mp.get_property("scale", hud_scaler_lbl))
+    local interp_on = mp.get_property_bool("interpolation", false)
 
     local c_dur = mp.get_property_number("demuxer-cache-duration", 0) or 0
     local c_spd = mp.get_property_number("cache-speed", 0) or 0
     local c_bytes = 0
     local cst = mp.get_property_native("demuxer-cache-state")
     if cst and cst["total-bytes"] then c_bytes = cst["total-bytes"] end
+    local max_buf_bytes = mp.get_property_number("demuxer-max-bytes", 167772160) or 167772160
+    if max_buf_bytes <= 0 then max_buf_bytes = 167772160 end
 
     local chap = esc_ass(mp.get_property("chapter-metadata/by-key/title", ""))
     if #chap > 28 then chap = string.sub(chap, 1, 25) .. "..." end
 
+    local is_sprout = (hud_ui_mode == "sprout")
     local q_tag = (vh >= 2160 and "4K UHD") or (vh >= 1440 and "1440p QHD") or (vh >= 1080 and "1080p FHD") or (vh >= 720 and "720p HD") or "Stream"
     local win_badge = pip_active and "PIP FLOAT" or (mp.get_property_bool("fullscreen", false) and "FULLSCREEN" or "WINDOWED")
-    local pin_badge = hud_pinned and "PINNED 1Hz" or "AUTO 6s"
+    local pin_badge = hud_pinned and "PINNED" or "AUTO-HIDE"
     local gov_badge = governor_tier_badge()
-    local hw_lbl = (hwdec ~= "" and hwdec ~= "no") and ("HW ZeroCopy · " .. hwdec) or "CPU Software"
-    local hw_col = (hwdec ~= "" and hwdec ~= "no") and "&H99D334&" or "&H5E3FF4&"
-    local drop_col = (drops > 0) and "&H5E3FF4&" or "&H99D334&"
-    local vol_str = muted and "MUTED" or string.format("%d%%", math.floor(vol))
-    local vol_col = muted and "&H5E3FF4&" or "&H99D334&"
-    local vbit_s = (vbit > 0) and string.format("%.2f Mbps", vbit / 1000000.0) or "ABR"
-    local bpp_lbl = string.format("%.3f bpp", live_bpp)
-    local scale_lbl = string.format("%.2fx · %s", live_scale_ratio, cm)
-    local shader_lbl = string.format("Deb %.2f · Grn %.3f · %s", live_deb_amt, live_grain_amt, (perf_mode == "ECO") and "CAS" or "4:4:4")
-    local gov_detail = string.format("%s · %s", string.upper(gov_mode), live_cadence_on and "SmartSync ON" or "Native Cadence")
-    local gov_col = (gov_tier == 0) and "&H99D334&" or ((gov_tier == 1) and "&H24BFFB&" or "&HF8BD38&")
-    local host_pwr_lbl = (host_on_battery and ("BATT" .. (host_batt_pct and (" " .. host_batt_pct .. "%%") or "")) or "AC Power")
-        .. (host_temp_c and string.format(" · %.0fC", host_temp_c) or (" · " .. live_gov_reason))
-    local abit_s = (abit > 0) and string.format("%d kbps", math.floor(abit / 1000.0)) or "Auto"
-    local sr_s = (sr > 0) and string.format("%.1f kHz", sr / 1000.0) or "Auto"
-    local eq_state = (af_s ~= "") and "Active DSP/EQ" or "Bypassed / Flat"
-    local c_mib = c_bytes / 1048576.0
-    local spd_txt = fmt_speed(c_spd)
-    local buf_health = (c_dur >= 12.0) and "Healthy" or ((c_dur >= 3.0) and "Fair" or "Low")
-    local buf_col = (c_dur >= 12.0) and "&H99D334&" or ((c_dur >= 3.0) and "&H24BFFB&" or "&H5E3FF4&")
+    local hw_lbl = hw_on and "Hardware (GPU)" or "Software (CPU)"
+    local hw_col = hw_on and "&H99D334&" or "&H5E3FF4&"
+    local drop_col = (drops > 0) and "&H24BFFB&" or "&H99D334&"
+    if drops >= 15 then drop_col = "&H5E3FF4&" end
+    local vol_str = muted and "Muted" or string.format("%d%%", math.floor(vol))
 
+    -- Plain-English video codec, bitrate, fps & color range
+    local clean_codec = vcodec:gsub("^GOOGLE ", ""):gsub("^FFMPEG ", ""):gsub("^LIBDAV1D", "AV1"):gsub("^AOM%-AV1", "AV1"):gsub("^H264$", "H.264"):gsub("^HEVC$", "H.265")
+    if #clean_codec > 12 then clean_codec = string.sub(clean_codec, 1, 12) end
+    local vbit_s = (vbit > 0) and string.format("%.1f Mbps", vbit / 1000000.0) or "Adaptive"
+    local fps_near_int = math.abs(fps - math.floor(fps + 0.5)) < 0.08
+    local fps_str = fps_near_int and string.format("%d fps", math.floor(fps + 0.5)) or string.format("%.2f fps", fps)
+    local sig_peak = mp.get_property_number("video-params/sig-peak", 1.0) or 1.0
+    local color_range_lbl = (sig_peak > 1.05 or cm:lower():find("2020")) and "HDR" or "SDR"
+    local drops_lbl = (drops == 0) and "Smooth (0 drops)" or ((drops == 1) and "1 drop" or string.format("%d drops", drops))
+
+    -- Plain-English Auto-Tune & Power labels
+    local autotune_detail
+    if gov_mode == "off" then
+        autotune_detail = "Manual (Off)"
+    elseif gov_mode == "cool" then
+        autotune_detail = "Cool Mode"
+    elseif gov_mode == "max" then
+        autotune_detail = "Max Quality Lock"
+    else
+        autotune_detail = "Active · " .. (live_cadence_on and "Smooth Sync" or "Native Rate")
+    end
+    local gov_col = (gov_tier == 0) and "&H99D334&" or ((gov_tier == 1) and "&H24BFFB&" or "&HF8BD38&")
+    local host_pwr_lbl = (host_on_battery and ("Battery" .. (host_batt_pct and (" " .. host_batt_pct .. "%") or "")) or "Plugged In")
+        .. (host_temp_c and string.format(" · %.0f°C", host_temp_c) or "")
+        .. (host_heatpipe_w and string.format(" · %.1fW", host_heatpipe_w) or "")
+    local ch_lbl = (ch_n <= 1 and "Mono") or (ch_n == 2 and "Stereo") or (string.format("%dch", ch_n))
+
+    -- Live subtitle status for Sprout mode (falls back to configured label)
+    local live_sub_lbl = esc_ass(hud_sub_lbl)
+    local sub_vis = mp.get_property_bool("sub-visibility", false)
+    local sub_track_lang = mp.get_property("current-tracks/sub/lang", "")
+    local sub_track_title = mp.get_property("current-tracks/sub/title", "")
+    if sub_vis and (sub_track_title ~= "" or sub_track_lang ~= "") then
+        live_sub_lbl = esc_ass((sub_track_title ~= "" and sub_track_title) or sub_track_lang)
+        if #live_sub_lbl > 24 then live_sub_lbl = string.sub(live_sub_lbl, 1, 21) .. "..." end
+    elseif not sub_vis and mp.get_property_number("sid", 0) == 0 then
+        if live_sub_lbl == "" then live_sub_lbl = "Off" end
+    end
+
+    -- Dynamic Resource & Thermal Budget calculations
+    local mpix_s = (vw > 0 and vh > 0 and fps > 0) and ((vw * vh * fps) / 1e6) or 62.2
+    local piceq_pct, _, piceq_sharp = measure_picture_eq(mpix_s)
+    if is_sprout then
+        piceq_pct = 0
+        piceq_sharp = false
+    end
+
+    -- 1. CPU / Decode budget (real /proc or ps CPU% when available, else throughput model)
+    local codec_w = 1.0
+    if vcodec:find("AV1") or vcodec:find("AV01") then codec_w = 1.45
+    elseif vcodec:find("VP9") then codec_w = 1.15
+    elseif vcodec:find("HEVC") or vcodec:find("H265") then codec_w = 1.10
+    elseif vcodec:find("H264") or vcodec:find("AVC") then codec_w = 0.78 end
+    local cpu_pct
+    if host_mpv_cpu_pct ~= nil then
+        cpu_pct = clamp_pct(host_mpv_cpu_pct)
+    else
+        local raw_cpu = hw_on and (6.0 + (mpix_s / 500.0) * 14.0) or (10.0 + (mpix_s / 500.0) * 68.0 * codec_w)
+        cpu_pct = clamp_pct(raw_cpu)
+    end
+    local cpu_word = (cpu_pct >= 79 and "Heavy") or (cpu_pct >= 56 and "Busy") or (cpu_pct >= 25 and "Normal") or "Light"
+    local cpu_readout = string.format("%s (%s)", cpu_word, hw_on and "Hardware" or "Software")
+
+    -- 2. GPU / Graphics budget (real vo-passes GPU ms vs frame deadline, or analytical fallback)
+    local total_ms, shader_ms, _ = measure_vo_passes()
+    local frame_budget_ms = 1000.0 / math.max(fps, 24.0)
+    local gpu_pct
+    if total_ms ~= nil and total_ms > 0.05 then
+        local gpu_work_ms = (shader_ms and shader_ms > 0.05) and total_ms or total_ms
+        gpu_pct = clamp_pct((gpu_work_ms / frame_budget_ms) * 100.0)
+    else
+        local res_f = math.max(0.55, math.min(2.3, mpix_s / 124.0))
+        local est = 10.0
+        if glsl_count >= 3 then est = est + 34.0 * res_f
+        elseif glsl_count == 2 then est = est + 18.0 * res_f
+        elseif glsl_count == 1 then est = est + 7.0 * res_f end
+        if deband_on then est = est + 8.0 * res_f end
+        if interp_on then est = est + 12.0 * res_f end
+        if scaler_live:find("ewa") then est = est + 10.0 * res_f end
+        if piceq_sharp then est = est + 6.0 * res_f end
+        gpu_pct = clamp_pct(est)
+    end
+    local gpu_word = (gpu_pct >= 79 and "Heavy") or (gpu_pct >= 56 and "Busy") or (gpu_pct >= 25 and "Normal") or "Light"
+    local gpu_readout
+    if is_sprout then
+        if glsl_count == 0 then
+            gpu_readout = "Off (Battery Saver)"
+        else
+            gpu_readout = string.format("%s (Auto)", gpu_word)
+        end
+    else
+        if glsl_count == 0 then
+            gpu_readout = "Off (Original)"
+        elseif glsl_count == 1 then
+            gpu_readout = string.format("%s (1 shader)", gpu_word)
+        else
+            gpu_readout = string.format("%s (%d shaders)", gpu_word, glsl_count)
+        end
+    end
+
+    -- 3. Left-bottom meter: Savage = Picture EQ, Sprout = Smoothness (frame pacing)
+    local piceq_readout
+    if hud_pic_bypass then
+        piceq_readout = "Bypassed"
+    elseif piceq_pct == 0 then
+        piceq_readout = "Neutral (Off)"
+    else
+        piceq_readout = esc_ass(hud_pic_preset)
+    end
+    local smooth_pct = clamp_pct(100 - math.min(60, drops * 2))
+    local smooth_col = (smooth_pct >= 90 and "&H99D334&") or ((smooth_pct >= 72 and "&H24BFFB&") or "&H5E3FF4&")
+    local smooth_readout = (drops == 0) and "Smooth (0 drops)" or ((drops <= 5) and string.format("Good (%d drops)", drops) or string.format("Drops (%d)", drops))
+
+    -- 4. Thermal Budget (combines hwmon hotspot °C + Apple Silicon Heatpipe Power W when present)
+    local therm_pct, therm_readout
+    local temp_pct = host_temp_c and clamp_pct(((host_temp_c - 30.0) / 65.0) * 100.0) or nil
+    local watt_pct = host_heatpipe_w and clamp_pct((host_heatpipe_w / 14.0) * 100.0) or nil
+    if watt_pct ~= nil then
+        therm_pct = math.max(temp_pct or 0, watt_pct)
+        local t_word = (host_heatpipe_w >= 10.5 or (host_temp_c and host_temp_c >= 80.0)) and "Hot"
+            or ((host_heatpipe_w >= 6.5 or (host_temp_c and host_temp_c >= 65.0)) and "Warm" or "Cool")
+        therm_readout = string.format("%s · %.1fW", t_word, host_heatpipe_w)
+    elseif temp_pct ~= nil then
+        therm_pct = temp_pct
+        local t_word = (host_temp_c >= 82.0) and "Hot" or ((host_temp_c >= 68.0) and "Warm" or "Cool")
+        therm_readout = string.format("%s · %.0f°C", t_word, host_temp_c)
+    else
+        local tier_base = (host_therm_tier == 3 and 92) or (host_therm_tier == 2 and 76) or (host_therm_tier == 1 and 52) or math.floor(cpu_pct * 0.45 + gpu_pct * 0.45)
+        therm_pct = clamp_pct(tier_base)
+        local t_word = (therm_pct >= 79 and "Hot") or (therm_pct >= 56 and "Warm") or "Cool"
+        therm_readout = string.format("%s · %s", t_word, host_on_battery and "Battery" or "Plugged In")
+    end
+
+    -- 5. Memory usage (scaled against realistic device RAM budget, not forward cache cap!)
+    local c_mib = c_bytes / 1048576.0
+    local ram_budget_mb = math.max(1024, math.min(4096, math.floor(host_ram_gb * 256)))
+    local mem_used_mb = (host_mpv_rss_mb ~= nil and host_mpv_rss_mb > 0) and host_mpv_rss_mb or math.floor(c_mib + 180)
+    local mem_pct = clamp_pct((mem_used_mb / ram_budget_mb) * 100.0)
+    local mem_word = (mem_pct >= 79 and "High") or (mem_pct >= 56 and "Moderate") or "Light"
+    local ram_readout = string.format("%s (%d MB)", mem_word, mem_used_mb)
+
+    -- 6. Overall System Load
+    local total_pct
+    if is_sprout then
+        total_pct = clamp_pct(cpu_pct * 0.40 + gpu_pct * 0.40 + therm_pct * 0.20)
+    else
+        total_pct = clamp_pct(cpu_pct * 0.36 + gpu_pct * 0.36 + piceq_pct * 0.12 + therm_pct * 0.16)
+    end
+    local total_lbl = (total_pct >= 79 and "Heavy") or (total_pct >= 56 and "Busy") or (total_pct >= 32 and "Normal") or "Smooth"
+
+    local buf_health = (c_dur >= 12.0) and "Smooth" or ((c_dur >= 3.0) and "Fair" or "Buffering")
+    local buf_col = (c_dur >= 12.0) and "&H99D334&" or ((c_dur >= 3.0) and "&H24BFFB&" or "&H5E3FF4&")
     local prog_w = math.max(8, math.floor(1140 * math.min(1.0, math.max(0.0, pct / 100.0))))
-    local buf_frac = math.min(1.0, c_dur / 60.0)
-    local buf_w = math.max(12, math.floor(520 * buf_frac))
+    local buf_w = math.max(12, math.floor(780 * math.min(1.0, c_dur / 60.0)))
     local chap_line = (chap ~= "") and chap or "Continuous Playback"
 
-    -- Glass Bento Card at (x: 42..1238, y: 26..378)
-    local ass = string.format(
-        "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H100C09&\\1a&H18&\\p1}m 42 26 l 1238 26 l 1238 378 l 42 378{\\p0}\n" ..
-        "{\\an7\\pos(0,0)\\bord2\\1a&HFF&\\3c&HF8BD38&\\p1}m 42 26 l 1238 26 l 1238 378 l 42 378{\\p0}\n" ..
-        "{\\an7\\pos(66,42)\\bord0\\shad0\\fs18\\b1\\1c&HF8BD38&}◈ PHAENNA INFO HUD   " ..
-        "{\\1c&H24BFFB&}[%s]  {\\1c&H99D334&}[%s]  {\\1c&HFA8BA7&}[%s]  {\\1c%s}[%s]  {\\1c&HC8B8A4&}%s\n" ..
-        "{\\an7\\pos(66,70)\\bord0\\shad0\\fs24\\b1\\1c&HFAF4F0&}%s\n" ..
-        "{\\an7\\pos(66,102)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}%s / %s (%d%%)  ·  Speed %.2fx  ·  Chapter: {\\1c&HFAF4F0&}%s\n" ..
-        "{\\an7\\pos(66,128)\\bord0\\shad0\\1c&H2B2420&\\p1}m 0 0 l 1140 0 l 1140 6 l 0 6{\\p0}\n" ..
-        "{\\an7\\pos(66,128)\\bord0\\shad0\\1c&HF8BD38&\\p1}m 0 0 l %d 0 l %d 6 l 0 6{\\p0}\n" ..
-        "{\\an7\\pos(66,150)\\bord0\\shad0\\fs16\\b1\\1c&HF8BD38&}▶ VIDEO & COMPRESSION\n" ..
-        "{\\an7\\pos(66,176)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Stream  : {\\1c&HFAF4F0&\\b1}%dx%d  %s\n" ..
-        "{\\an7\\pos(66,200)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Codec   : {\\1c&H24BFFB&}%s  ·  %s  (%s)\n" ..
-        "{\\an7\\pos(66,224)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Rate    : {\\1c&H99D334&}%.2f fps{\\1c&HC8B8A4&} (Disp %.0fHz)\n" ..
-        "{\\an7\\pos(66,248)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Scale   : {\\1c%s}%d drop {\\1c&HC8B8A4&}· %s\n" ..
-        "{\\an7\\pos(460,150)\\bord0\\shad0\\fs16\\b1\\1c&HFA8BA7&}◈ DYNAMIC MASTERING\n" ..
-        "{\\an7\\pos(460,176)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Decode  : {\\1c%s}%s\n" ..
-        "{\\an7\\pos(460,200)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Pipeline: {\\1c&HF8BD38&}%s\n" ..
-        "{\\an7\\pos(460,224)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}DSP/EQ  : {\\1c&HFA8BA7&}%s\n" ..
-        "{\\an7\\pos(460,248)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Governor: {\\1c%s}%s\n" ..
-        "{\\an7\\pos(860,150)\\bord0\\shad0\\fs16\\b1\\1c&H24BFFB&}♪ AUDIO & SYSTEM\n" ..
-        "{\\an7\\pos(860,176)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Codec   : {\\1c&H24BFFB&}%s  ·  %s\n" ..
-        "{\\an7\\pos(860,200)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Output  : {\\1c&HFAF4F0&}%s  ·  %d ch\n" ..
-        "{\\an7\\pos(860,224)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Volume  : {\\1c%s}%s\n" ..
-        "{\\an7\\pos(860,248)\\bord0\\shad0\\fs16\\1c&HC8B8A4&}Host    : {\\1c&HF8BD38&}%s\n" ..
-        "{\\an7\\pos(66,288)\\bord0\\shad0\\fs16\\b1\\1c&H99D334&}⚡ BUFFER HEALTH   {\\1c&HFAF4F0&\\b0}%.1fs ahead  ·  %.1f MiB  %s  ·  {\\1c%s}%s  {\\1c&HC8B8A4&}(%s)\n" ..
-        "{\\an7\\pos(66,314)\\bord0\\shad0\\1c&H2B2420&\\p1}m 0 0 l 520 0 l 520 10 l 0 10{\\p0}\n" ..
-        "{\\an7\\pos(66,314)\\bord0\\shad0\\1c%s\\p1}m 0 0 l %d 0 l %d 10 l 0 10{\\p0}\n" ..
-        "{\\an7\\pos(66,340)\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Keys: {\\1c&HF8BD38&}[i] Hide  [I] Pin 1Hz  {\\1c&H99D334&}[p] PiP Float  [P] Corner  {\\1c&H24BFFB&}[g] Governor  [f] Fullscreen  {\\1c&HFA8BA7&}[F1] Raw Stats",
-        q_tag, win_badge, pin_badge, gov_col, gov_badge, meta,
-        mtitle,
-        fmt_clock(pos), fmt_clock(dur), math.floor(pct), spd, chap_line,
-        prog_w, prog_w,
-        vw, vh, q_tag,
-        vcodec, vbit_s, bpp_lbl,
-        fps, disp_fps,
-        drop_col, drops, scale_lbl,
-        hw_col, hw_lbl,
-        shader_lbl,
-        eq_state,
-        gov_col, gov_detail,
-        acodec, abit_s,
-        sr_s, ch_n,
-        vol_col, vol_str,
-        host_pwr_lbl,
-        c_dur, c_mib, (spd_txt ~= "") and ("· " .. spd_txt) or "", buf_col, buf_health, device_lbl,
-        buf_col, buf_w, buf_w
-    )
-    hud_ov.data = ass
+    -- Clean, plain-English preset & pipeline rows (distinct for Sprout vs Savage)
+    local mode_badge = (is_sprout and "SPROUT · " or "SAVAGE · ") .. string.upper(esc_ass(hud_mode_lbl))
+    local mode_preset_line
+    if is_sprout then
+        if hud_mode_lbl == "Eco" then
+            mode_preset_line = "Eco (Cool & Battery)"
+        elseif hud_mode_lbl == "Quality" then
+            mode_preset_line = "Quality (Sharpest)"
+        else
+            mode_preset_line = "Balanced (Everyday)"
+        end
+    else
+        if hud_profile_lbl ~= nil and hud_profile_lbl ~= "" then
+            mode_preset_line = string.format("%s · %s", esc_ass(hud_mode_lbl), esc_ass(hud_profile_lbl))
+        elseif hud_mode_lbl == "Quality" then
+            mode_preset_line = "Quality · Sharp Upscaling"
+        elseif hud_mode_lbl == "Eco" then
+            mode_preset_line = "Eco · Battery Saver"
+        else
+            mode_preset_line = string.format("%s · Everyday", esc_ass(hud_mode_lbl))
+        end
+    end
+    local shader_preset_line
+    if is_sprout then
+        shader_preset_line = esc_ass(hud_shader_preset)
+    elseif glsl_count == 0 then
+        shader_preset_line = "Off (Original Video)"
+    else
+        shader_preset_line = string.format("%s (%d active)", esc_ass(hud_shader_preset), glsl_count)
+    end
+    local pic_preset_line = esc_ass(hud_pic_preset)
+    if hud_pic_bypass then
+        pic_preset_line = pic_preset_line .. " (Bypassed)"
+    elseif piceq_pct == 0 and hud_pic_preset == "Neutral" then
+        pic_preset_line = "Neutral (Off)"
+    end
+    local audio_preset_line = is_sprout
+        and string.format("%s · %s", esc_ass(hud_audio_preset), vol_str)
+        or string.format("%s · %s · %s", esc_ass(hud_audio_preset), ch_lbl, vol_str)
+    local pipeline_row_lbl, pipeline_row_val
+    if is_sprout then
+        pipeline_row_lbl = "Interface"
+        pipeline_row_val = "Sprout (Simple Mode)"
+    else
+        pipeline_row_lbl = "Pipeline "
+        if glsl_count == 0 and not deband_on then
+            pipeline_row_val = "Original Video"
+        else
+            local deb_s = deband_on and "Anti-Banding ON" or "Clean"
+            local sh_s = (glsl_count == 1) and "1 Shader" or string.format("%d Shaders", glsl_count)
+            pipeline_row_val = string.format("%s · %s", deb_s, sh_s)
+        end
+    end
+
+    local parts = {}
+    -- Glass Bento Card at (x: 42..1238, y: 20..524)
+    table.insert(parts, "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H100C09&\\1a&H16&\\p1}m 42 20 l 1238 20 l 1238 524 l 42 524{\\p0}")
+    table.insert(parts, "{\\an7\\pos(0,0)\\bord2\\1a&HFF&\\3c&HF8BD38&\\p1}m 42 20 l 1238 20 l 1238 524 l 42 524{\\p0}")
+
+    -- Header & Playback Progress
+    table.insert(parts, string.format(
+        "{\\an7\\pos(66,34)%s\\bord0\\shad0\\fs16\\b1\\1c&HF8BD38&}◈ PHAENNA INFO HUD   " ..
+        "{\\1c&H24BFFB&}[%s]  {\\1c&H99D334&}[%s]  {\\1c&HF8BD38&}[%s]  {\\1c&HFA8BA7&}[%s]  {\\1c%s}[%s]",
+        hud_fn, q_tag, win_badge, mode_badge, pin_badge, gov_col, gov_badge
+    ))
+    table.insert(parts, string.format(
+        "{\\an7\\pos(66,60)%s\\bord0\\shad0\\fs21\\b1\\1c&HFAF4F0&}%s",
+        hud_fn, mtitle
+    ))
+    table.insert(parts, string.format(
+        "{\\an7\\pos(66,90)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}%s / %s (%d%%)  ·  Speed %.2fx  ·  Chapter: {\\1c&HFAF4F0&}%s",
+        hud_fn, fmt_clock(pos), fmt_clock(dur), math.floor(pct), spd, chap_line
+    ))
+    table.insert(parts, "{\\an7\\pos(66,114)\\bord0\\shad0\\1c&H2B2420&\\p1}m 0 0 l 1140 0 l 1140 6 l 0 6{\\p0}")
+    table.insert(parts, string.format("{\\an7\\pos(66,114)\\bord0\\shad0\\1c&HF8BD38&\\p1}m 0 0 l %d 0 l %d 6 l 0 6{\\p0}", prog_w, prog_w))
+
+    -- Col 1: Video & Stream (plain English)
+    table.insert(parts, string.format("{\\an7\\pos(66,134)%s\\bord0\\shad0\\fs15\\b1\\1c&HF8BD38&}▶ VIDEO & STREAM", hud_fn))
+    table.insert(parts, string.format("{\\an7\\pos(66,158)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Quality  : {\\1c&HFAF4F0&\\b1}%s{\\b0\\1c&HC8B8A4&} · %dx%d", hud_fn, q_tag, vw, vh))
+    table.insert(parts, string.format("{\\an7\\pos(66,180)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Format   : {\\1c&H24BFFB&}%s · %s", hud_fn, clean_codec, vbit_s))
+    table.insert(parts, string.format("{\\an7\\pos(66,202)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Motion   : {\\1c&H99D334&}%s{\\1c&HC8B8A4&} (%.0fHz display)", hud_fn, fps_str, disp_fps))
+    table.insert(parts, string.format("{\\an7\\pos(66,224)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Playback : {\\1c%s}%s {\\1c&HC8B8A4&}· %s", hud_fn, drop_col, drops_lbl, color_range_lbl))
+
+    -- Col 2: Active Presets (distinct Sprout vs Savage)
+    table.insert(parts, string.format("{\\an7\\pos(446,134)%s\\bord0\\shad0\\fs15\\b1\\1c&HFA8BA7&}◈ ACTIVE PRESETS", hud_fn))
+    table.insert(parts, string.format("{\\an7\\pos(446,158)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Mode     : {\\1c&HFAF4F0&}%s", hud_fn, mode_preset_line))
+    if is_sprout then
+        table.insert(parts, string.format("{\\an7\\pos(446,180)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Visuals  : {\\1c&HF8BD38&}%s", hud_fn, shader_preset_line))
+        table.insert(parts, string.format("{\\an7\\pos(446,202)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Subtitles: {\\1c&H99D334&}%s", hud_fn, live_sub_lbl))
+        table.insert(parts, string.format("{\\an7\\pos(446,224)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Sound    : {\\1c&H24BFFB&}%s", hud_fn, audio_preset_line))
+    else
+        table.insert(parts, string.format("{\\an7\\pos(446,180)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Shaders  : {\\1c&HF8BD38&}%s", hud_fn, shader_preset_line))
+        table.insert(parts, string.format("{\\an7\\pos(446,202)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Picture  : {\\1c&H99D334&}%s", hud_fn, pic_preset_line))
+        table.insert(parts, string.format("{\\an7\\pos(446,224)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Sound    : {\\1c&H24BFFB&}%s", hud_fn, audio_preset_line))
+    end
+
+    -- Col 3: System & Health (plain English)
+    table.insert(parts, string.format("{\\an7\\pos(866,134)%s\\bord0\\shad0\\fs15\\b1\\1c&H24BFFB&}⚡ SYSTEM & HEALTH", hud_fn))
+    table.insert(parts, string.format("{\\an7\\pos(866,158)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Decoding : {\\1c%s}%s", hud_fn, hw_col, hw_lbl))
+    table.insert(parts, string.format("{\\an7\\pos(866,180)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Auto-Tune: {\\1c%s}%s", hud_fn, gov_col, autotune_detail))
+    table.insert(parts, string.format("{\\an7\\pos(866,202)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Power    : {\\1c&HF8BD38&}%s", hud_fn, host_pwr_lbl))
+    table.insert(parts, string.format("{\\an7\\pos(866,224)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}%s: {\\1c&HFAF4F0&}%s", hud_fn, pipeline_row_lbl, pipeline_row_val))
+
+    -- Divider
+    table.insert(parts, "{\\an7\\pos(66,256)\\bord0\\shad0\\1c&H362E28&\\p1}m 0 0 l 1140 0 l 1140 1 l 0 1{\\p0}")
+
+    -- Dynamic Resource & Thermal Budget Bar Charts (large, crisp, plain-English)
+    table.insert(parts, string.format(
+        "{\\an7\\pos(66,268)%s\\bord0\\shad0\\fs16\\b1\\1c&H99D334&}▣ LIVE RESOURCE & THERMAL BUDGET   " ..
+        "{\\b0\\fs15\\1c&HC8B8A4&}(%s)",
+        hud_fn, device_lbl
+    ))
+
+    -- Left column charts (bar_w = 186, bar_h = 14)
+    draw_meter(parts, 66, 306, 186, 14, cpu_pct, meter_color(cpu_pct), "CPU / Decode", cpu_readout)
+    if is_sprout then
+        draw_meter(parts, 66, 344, 186, 14, gpu_pct, meter_color(gpu_pct), "Graphics", gpu_readout)
+        draw_meter(parts, 66, 382, 186, 14, smooth_pct, smooth_col, "Smoothness", smooth_readout)
+    else
+        draw_meter(parts, 66, 344, 186, 14, gpu_pct, meter_color(gpu_pct), "GPU Shaders", gpu_readout)
+        draw_meter(parts, 66, 382, 186, 14, piceq_pct, meter_color(piceq_pct), "Picture EQ", piceq_readout)
+    end
+
+    -- Right column charts
+    draw_meter(parts, 656, 306, 186, 14, therm_pct, meter_color(therm_pct), "Thermal", therm_readout)
+    draw_meter(parts, 656, 344, 186, 14, mem_pct, meter_color(mem_pct), "Memory", ram_readout)
+    draw_meter(parts, 656, 382, 186, 14, total_pct, meter_color(total_pct), "Overall Load", total_lbl)
+
+    -- Buffer Ahead Bar (clean plain English)
+    table.insert(parts, string.format(
+        "{\\an7\\pos(66,426)%s\\bord0\\shad0\\fs16\\b1\\1c%s}⚡ Buffer: {\\b0\\1c&HFAF4F0&}%.0fs ready  ·  {\\b1\\1c%s}%s",
+        hud_fn, buf_col, c_dur, buf_col, buf_health
+    ))
+    table.insert(parts, "{\\an7\\pos(426,431)\\bord0\\shad0\\1c&H2B2420&\\p1}m 0 0 l 780 0 l 780 10 l 0 10{\\p0}")
+    table.insert(parts, string.format("{\\an7\\pos(426,431)\\bord0\\shad0\\1c%s\\p1}m 0 0 l %d 0 l %d 10 l 0 10{\\p0}", buf_col, buf_w, buf_w))
+
+    -- Footer Divider & Keys
+    table.insert(parts, "{\\an7\\pos(66,466)\\bord0\\shad0\\1c&H362E28&\\p1}m 0 0 l 1140 0 l 1140 1 l 0 1{\\p0}")
+    table.insert(parts, string.format(
+        "{\\an7\\pos(66,482)%s\\bord0\\shad0\\fs15\\1c&HC8B8A4&}Keys: {\\1c&HF8BD38&}[i] Hide  [I] Pin  " ..
+        "{\\1c&H99D334&}[p] Float  [P] Corner  {\\1c&H24BFFB&}[g] Auto-Tune  [f] Fullscreen  {\\1c&HFA8BA7&}[F1] Raw Stats",
+        hud_fn
+    ))
+
+    hud_ov.data = table.concat(parts, "\n")
     hud_ov:update()
 end
+
+mp.register_script_message("phaenna-set-presets", function(pic_p, aud_p, shd_p, prf_b, scl_l, deb_l, byp_s, mode_l, prof_l, ui_m, sub_l)
+    if pic_p and pic_p ~= "" then hud_pic_preset = pic_p end
+    if aud_p and aud_p ~= "" then hud_audio_preset = aud_p end
+    if shd_p and shd_p ~= "" then hud_shader_preset = shd_p end
+    if prf_b and prf_b ~= "" then perf_mode = prf_b end
+    if scl_l and scl_l ~= "" then hud_scaler_lbl = scl_l end
+    if deb_l and deb_l ~= "" then hud_deband_lbl = deb_l end
+    if byp_s ~= nil then hud_pic_bypass = (byp_s == "1" or byp_s == "true") end
+    if mode_l and mode_l ~= "" then hud_mode_lbl = mode_l end
+    if prof_l ~= nil then hud_profile_lbl = prof_l end
+    if ui_m and ui_m ~= "" then hud_ui_mode = ui_m end
+    if sub_l and sub_l ~= "" then hud_sub_lbl = sub_l end
+    if hud_visible then render_info_hud() end
+end)
 
 local function ensure_hud_timer()
     if not hud_tick_timer then
@@ -2540,7 +3161,14 @@ pub fn prepare_live_controller_script() -> Option<PathBuf> {
 }
 
 fn sanitize_script_opt(s: &str) -> String {
-    s.replace([',', '\n', '\r', '='], " ").trim().to_string()
+    // mpv's `--script-opts` keyvalue_list parser treats double-quotes `"` as quoted string
+    // delimiters (crashing with exit code 1 if any text/emoji follows the closing quote)
+    // and treats a leading `%` as `%<byte_len>%` framing. Replace `"` with `'` and strip
+    // delimiters & leading `%` so arbitrary YouTube titles/channel names never crash mpv.
+    let cleaned = s
+        .replace('"', "'")
+        .replace([',', '\n', '\r', '=', '\\'], " ");
+    cleaned.trim().trim_start_matches('%').trim().to_string()
 }
 
 pub fn youtube_watch_url(video_id: &str) -> String {
@@ -2741,6 +3369,14 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
             script_opt_parts.push(format!("phaenna_perf={}", opts.performance_mode.short_badge()));
             script_opt_parts.push(format!("phaenna_gov={}", eff_master.governor_mode.mpv_opt_value()));
             script_opt_parts.push(format!("phaenna_grain={:.3}", eff_master.organic_grain.luma_strength()));
+            script_opt_parts.push(format!(
+                "phaenna_deband={}",
+                if eff_master.deband != DebandTier::Off { "1" } else { "0" }
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_hdr_peak={}",
+                if eff_master.hdr_compute_peak { "1" } else { "0" }
+            ));
             script_opt_parts.push(format!("phaenna_shader_opts={}", if caps.has_shader_opts { "1" } else { "0" }));
             script_opt_parts.push(format!(
                 "phaenna_motion={}",
@@ -2751,6 +3387,63 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
                 }
             ));
             script_opt_parts.push(format!("phaenna_device={}", sanitize_script_opt(&dev.inspector_header())));
+            let hud_lbls = build_hud_preset_labels(
+                opts.picture_preset,
+                opts.audio_eq_preset,
+                opts.audio_loudnorm,
+                opts.shader_mode,
+                opts.performance_mode,
+                opts.content_profile,
+                eff_master,
+                opts.is_sprout,
+                opts.subtitles_enabled,
+                opts.sub_lang.as_deref(),
+            );
+            script_opt_parts.push(format!(
+                "phaenna_ui_mode={}",
+                sanitize_script_opt(&hud_lbls.ui_mode)
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_sub_lbl={}",
+                sanitize_script_opt(&hud_lbls.sub_lbl)
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_hud_font={}",
+                sanitize_script_opt(resolve_hud_font_family())
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_pic_preset={}",
+                sanitize_script_opt(&hud_lbls.pic_preset)
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_audio_preset={}",
+                sanitize_script_opt(&hud_lbls.audio_preset)
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_shader_preset={}",
+                sanitize_script_opt(&hud_lbls.shader_preset)
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_mode_lbl={}",
+                sanitize_script_opt(&hud_lbls.mode_lbl)
+            ));
+            if !hud_lbls.profile_lbl.is_empty() {
+                script_opt_parts.push(format!(
+                    "phaenna_profile_lbl={}",
+                    sanitize_script_opt(&hud_lbls.profile_lbl)
+                ));
+            }
+            script_opt_parts.push(format!(
+                "phaenna_scaler={}",
+                sanitize_script_opt(&hud_lbls.scaler_lbl)
+            ));
+            script_opt_parts.push(format!(
+                "phaenna_deband_lbl={}",
+                sanitize_script_opt(&hud_lbls.deband_lbl)
+            ));
+            if let Some(gb) = dev.ram_gb {
+                script_opt_parts.push(format!("phaenna_ram_gb={gb}"));
+            }
         }
     }
 
@@ -2886,6 +3579,27 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
         }
     }
 
+    let allow_shaders = !opts.audio_headless
+        && !is_terminal_box
+        && (!use_live_pipeline || opts.live_mode == LiveStreamMode::SmoothDvr);
+    let fused_sharp_active = allow_shaders
+        && caps.has_shader_opts
+        && opts.shader_mode != VideoShaderMode::Off
+        && matches!(
+            eff_master.glsl_stage,
+            GlslStageMode::Guided444 | GlslStageMode::FullMastering
+        );
+    let eff_picture = if opts.is_sprout {
+        PictureGrade::default()
+    } else {
+        opts.picture.clamped()
+    };
+    if !opts.audio_headless && !is_terminal_box && fused_sharp_active {
+        let eq_s = ((eff_picture.sharpness as f64 / 50.0) * 0.55).clamp(-0.50, 0.55);
+        script_opt_parts.push(format!("phaenna_eq_sharp={eq_s:.2}"));
+        script_opt_parts.push(format!("phaenna_eq_sharp_int={}", eff_picture.sharpness));
+    }
+
     if !script_opt_parts.is_empty() {
         flags.push(format!("script-opts={}", script_opt_parts.join(",")));
     }
@@ -3013,9 +3727,6 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
     }
 
     // Bypass heavy 4K GLSL shader chains in LowLatency / BalancedLive, Terminal Box, or headless audio mode.
-    let allow_shaders = !opts.audio_headless
-        && !is_terminal_box
-        && (!use_live_pipeline || opts.live_mode == LiveStreamMode::SmoothDvr);
     if allow_shaders {
         if let Some(shaders) = prepare_video_shaders_with_mastering(
             opts.shader_mode,
@@ -3024,18 +3735,24 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
         ) {
             flags.push(format!("glsl-shaders={}", shaders));
         }
+        let eq_s = ((eff_picture.sharpness as f64 / 50.0) * 0.55).clamp(-0.50, 0.55);
         for flag in mpv_mastering_flags_with_manual(
             opts.shader_mode,
             opts.mastering_profile,
             opts.performance_mode,
             Some(eff_master),
         ) {
-            flags.push(flag.trim_start_matches("--").to_string());
+            let trimmed = flag.trim_start_matches("--");
+            if fused_sharp_active && trimmed.starts_with("glsl-shader-opts=") {
+                flags.push(format!("{trimmed},eq_sharp={eq_s:.2}"));
+            } else {
+                flags.push(trimmed.to_string());
+            }
         }
     }
 
-    if !opts.audio_headless {
-        let g = opts.picture.clamped();
+    if !opts.audio_headless && !opts.is_sprout {
+        let g = eff_picture;
         if g.brightness != 0 {
             flags.push(format!("brightness={}", g.brightness));
         }
@@ -3051,7 +3768,8 @@ fn shared_mpv_kv_flags(opts: &PlayOptions) -> Vec<String> {
         if g.hue != 0 {
             flags.push(format!("hue={}", g.hue));
         }
-        if g.sharpness != 0 {
+        // Only spawn mpv's separate unsharp-mask pass when fused GLSL RCAS is NOT active.
+        if g.sharpness != 0 && !fused_sharp_active {
             flags.push(format!("sharpen={:.2}", g.sharpness as f64 / 50.0));
         }
     }
@@ -3155,7 +3873,13 @@ pub fn classify_player_crash_stderr(stderr_text: &str, exit_code: Option<i32>) -
     }
     if let Some(code) = exit_code {
         if code != 0 {
-            let is_generic_exit = |l: &str| l.starts_with("Exiting... (");
+            let is_generic_exit = |l: &str| {
+                l.starts_with("Exiting... (")
+                    || l.starts_with("Failed to recognize file format")
+                    || l.starts_with("Opening failed")
+            };
+            // First pass: prefer true root-cause lines ([ytdl_hook], yt-dlp ERROR, HTTP 403/429/404)
+            // over generic downstream FFmpeg fallback messages like "Failed to recognize file format.".
             let err_line = stderr_text
                 .lines()
                 .rev()
@@ -3165,18 +3889,36 @@ pub fn classify_player_crash_stderr(stderr_text: &str, exit_code: Option<i32>) -
                         return false;
                     }
                     let low = l.to_ascii_lowercase();
-                    l.contains("ERROR:")
-                        || l.contains("[ytdl_hook]")
-                        || low.contains("error")
-                        || low.contains("failed")
-                        || low.contains("removed")
+                    l.contains("[ytdl_hook]")
+                        || l.contains("ERROR:")
+                        || low.contains("http error 403")
+                        || low.contains("http error 429")
+                        || low.contains("http error 404")
+                        || low.contains("private video")
+                        || low.contains("video unavailable")
+                        || low.contains("members-only")
                 })
                 .or_else(|| {
                     stderr_text
                         .lines()
                         .rev()
                         .map(str::trim)
-                        .find(|l| !l.is_empty() && !is_generic_exit(l))
+                        .find(|l| {
+                            if l.is_empty() || is_generic_exit(l) {
+                                return false;
+                            }
+                            let low = l.to_ascii_lowercase();
+                            low.contains("error")
+                                || low.contains("failed")
+                                || low.contains("removed")
+                        })
+                })
+                .or_else(|| {
+                    stderr_text
+                        .lines()
+                        .rev()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty() && !l.starts_with("Exiting... ("))
                 })
                 .or_else(|| stderr_text.lines().rev().map(str::trim).find(|l| !l.is_empty()));
             if let Some(line) = err_line {
@@ -3256,6 +3998,10 @@ mod tests {
             loading_channel: String::new(),
             loading_quality: String::new(),
             picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
             direct_stream: None,
         };
 
@@ -3355,6 +4101,10 @@ mod tests {
             loading_channel: String::new(),
             loading_quality: String::new(),
             picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
             direct_stream: None,
         };
 
@@ -3418,6 +4168,10 @@ mod tests {
             loading_channel: String::new(),
             loading_quality: String::new(),
             picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
             direct_stream: None,
         };
 
@@ -3481,6 +4235,10 @@ mod tests {
             network_mode: NetworkMode::CongestedWifi,
             force_ipv4: true,
             picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
             direct_stream: None,
             auto_fullscreen: false,
             auto_pip: false,
@@ -3662,6 +4420,10 @@ mod tests {
             loading_channel: String::new(),
             loading_quality: String::new(),
             picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
             direct_stream: None,
         };
         let vid_args = build_mpv_args(&vid_opts);
@@ -3714,6 +4476,10 @@ mod tests {
             loading_channel: String::new(),
             loading_quality: String::new(),
             picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
             direct_stream: None,
         };
         let args = build_mpv_args(&opts);
@@ -3884,6 +4650,10 @@ mod tests {
             loading_channel: "Test".to_string(),
             loading_quality: "720P".to_string(),
             picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
             direct_stream: None,
         };
 
@@ -3916,5 +4686,147 @@ mod tests {
         assert!(tct_args.contains(&"--vo-tct-height=28".to_string()));
         assert!(tct_args.contains(&"--vf=fps=20".to_string()));
         assert!(!tct_args.iter().any(|a| a.starts_with("--glsl-shaders=")));
+    }
+
+    #[test]
+    fn test_governor_script_opts_respect_deband_and_stable_cadence() {
+        let mut manual_off = ManualMasteringConfig::from_preset(PerformanceMode::Balanced);
+        manual_off.deband = DebandTier::Off;
+        manual_off.hdr_compute_peak = false;
+
+        let opts = PlayOptions {
+            video_id: "gov_test".to_string(),
+            title: "Governor Stability".to_string(),
+            local_file: None,
+            quality_format: "bestvideo+bestaudio/best".to_string(),
+            cookies_path: None,
+            mark_watched: false,
+            terminal_box: TerminalBoxVo::Off,
+            start_pos: None,
+            ipc_socket: None,
+            subtitles_enabled: false,
+            sub_lang: None,
+            sub_url: None,
+            sub_style: SubtitleStyleConfig::default(),
+            shader_mode: VideoShaderMode::Reference4K,
+            mastering_profile: VideoMasteringProfile::StandardHd,
+            performance_mode: PerformanceMode::Manual,
+            manual_mastering: manual_off,
+            motion_mode: MotionMode::Cadence,
+            dub_preference: DubPreference::OriginalOnly,
+            dub_lang: "en".to_string(),
+            audio_multistreams: false,
+            audio_loudnorm: false,
+            audio_filter_chain: None,
+            is_live: false,
+            live_mode: LiveStreamMode::Off,
+            live_from_start: false,
+            live_auto_catchup: false,
+            network_mode: NetworkMode::Normal,
+            force_ipv4: false,
+            audio_headless: false,
+            auto_fullscreen: false,
+            auto_pip: false,
+            loading_art_dir: None,
+            loading_variant_idx: 0,
+            loading_channel: String::new(),
+            loading_quality: "4K".to_string(),
+            picture: PictureGrade::default(),
+            picture_preset: PicturePreset::default(),
+            audio_eq_preset: AudioEqPreset::default(),
+            content_profile: None,
+            is_sprout: false,
+            direct_stream: None,
+        };
+
+        let args = build_mpv_args(&opts);
+        let script_opts = args
+            .iter()
+            .find(|a| a.starts_with("--script-opts="))
+            .expect("script-opts emitted");
+        assert!(script_opts.contains("phaenna_deband=0"));
+        assert!(script_opts.contains("phaenna_hdr_peak=0"));
+        assert!(script_opts.contains("phaenna_pic_preset=Neutral"));
+        assert!(script_opts.contains("phaenna_audio_preset=Flat"));
+        assert!(script_opts.contains("phaenna_shader_preset="));
+        assert!(script_opts.contains("phaenna_scaler=Spline36"));
+        assert!(script_opts.contains("phaenna_deband_lbl=OFF"));
+
+        // Verify Lua governor no longer has the drop_delta feedback loop or VBR deband recompile
+        assert!(PHAENNA_LOADER_LUA.contains("user_deband_enabled"));
+        assert!(PHAENNA_LOADER_LUA.contains("user_hdr_peak_enabled"));
+        assert!(PHAENNA_LOADER_LUA.contains("sync_motion_cadence"));
+        assert!(PHAENNA_LOADER_LUA.contains("mp.get_property_number(\"container-fps\""));
+        assert!(!PHAENNA_LOADER_LUA.contains("drop_delta >= 3"));
+        assert!(!PHAENNA_LOADER_LUA.contains("deband-iterations"));
+        // Verify upgraded Bento HUD has live preset sync + dynamic bar charts
+        assert!(PHAENNA_LOADER_LUA.contains("phaenna-set-presets"));
+        assert!(PHAENNA_LOADER_LUA.contains("vo-passes"));
+        assert!(PHAENNA_LOADER_LUA.contains("draw_meter"));
+        assert!(PHAENNA_LOADER_LUA.contains("LIVE RESOURCE & THERMAL BUDGET"));
+        assert!(PHAENNA_LOADER_LUA.contains("ACTIVE PRESETS"));
+        assert!(PHAENNA_LOADER_LUA.contains("Picture EQ"));
+        assert!(PHAENNA_LOADER_LUA.contains("Overall Load"));
+        assert!(PHAENNA_LOADER_LUA.contains("Memory"));
+        assert!(PHAENNA_LOADER_LUA.contains("SYSTEM & HEALTH"));
+        assert!(PHAENNA_LOADER_LUA.contains("Smoothness"));
+        assert!(PHAENNA_LOADER_LUA.contains("phaenna_hud_font"));
+        assert!(PHAENNA_LOADER_LUA.contains("phaenna_ui_mode"));
+        assert!(PHAENNA_LOADER_LUA.contains("\\fs17"));
+        assert!(PHAENNA_LOADER_LUA.contains("ram_budget_mb"));
+        assert!(PHAENNA_LOADER_LUA.contains("phaenna-set-eq-sharp"));
+        assert!(PHAENNA_LOADER_LUA.contains("host_heatpipe_w"));
+        assert!(!resolve_hud_font_family().is_empty());
+        assert!(script_opts.contains("phaenna_hud_font="));
+        assert!(script_opts.contains("phaenna_ui_mode=savage"));
+
+        // Verify root-cause error beats generic FFmpeg "Failed to recognize file format."
+        let masked = "[ytdl_hook] ERROR: HTTP Error 403: Forbidden\nFailed to recognize file format.\nExiting... (Errors when loading file)\n";
+        let classified = classify_player_crash_stderr(masked, Some(2)).expect("classified");
+        assert!(classified.contains("403"), "expected root cause 403, got: {classified}");
+        assert!(!classified.contains("Failed to recognize file format"));
+
+        // Verify quoted & percent-prefixed titles are safely sanitized for mpv --script-opts
+        let quoted_title = sanitize_script_opt("\"YOU'LL NEVER GUESS WHO MY SUPPORT IS\" 😂");
+        assert!(!quoted_title.contains('"'));
+        let pct_title = sanitize_script_opt("%100% REAL");
+        assert!(!pct_title.starts_with('%'));
+
+        // Verify Mode + Content Profile labels are emitted cleanly to Savage mpv HUD
+        let mut prof_opts = opts.clone();
+        prof_opts.content_profile = Some(ContentProfile::GamingFast);
+        let prof_args = build_mpv_args(&prof_opts);
+        let prof_so = prof_args
+            .iter()
+            .find(|a| a.starts_with("--script-opts="))
+            .expect("script-opts");
+        assert!(prof_so.contains("phaenna_mode_lbl=Custom"));
+        assert!(prof_so.contains("phaenna_profile_lbl=Gaming & Fast Motion"));
+        assert!(PHAENNA_LOADER_LUA.contains("SAVAGE · "));
+        assert!(PHAENNA_LOADER_LUA.contains("SPROUT · "));
+        assert!(!PHAENNA_LOADER_LUA.contains("gpu_pct >= 25 and \"Balanced\""));
+
+        // Verify Sprout mode NEVER leaks Savage Picture EQ or Content Profiles into mpv
+        let mut sprout_opts = opts;
+        sprout_opts.is_sprout = true;
+        sprout_opts.picture_preset = PicturePreset::AnimeVivid;
+        sprout_opts.picture = PicturePreset::AnimeVivid.grade();
+        sprout_opts.content_profile = Some(ContentProfile::GamingFast);
+        sprout_opts.subtitles_enabled = true;
+        sprout_opts.sub_lang = Some("en".to_string());
+        let sprout_args = build_mpv_args(&sprout_opts);
+        let sprout_so = sprout_args
+            .iter()
+            .find(|a| a.starts_with("--script-opts="))
+            .expect("script-opts");
+        assert!(sprout_so.contains("phaenna_ui_mode=sprout"));
+        assert!(sprout_so.contains("phaenna_pic_preset=Standard"));
+        assert!(!sprout_so.contains("Anime Vivid"));
+        assert!(!sprout_so.contains("phaenna_profile_lbl="));
+        assert!(sprout_so.contains("phaenna_mode_lbl=Balanced"));
+        assert!(sprout_so.contains("phaenna_sub_lbl=English"));
+        assert!(!sprout_args.iter().any(|a| a.starts_with("--contrast=")));
+        assert!(!sprout_args.iter().any(|a| a.starts_with("--saturation=")));
+        assert!(!sprout_args.iter().any(|a| a.starts_with("--sharpen=")));
     }
 }

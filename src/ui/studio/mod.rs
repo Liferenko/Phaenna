@@ -632,4 +632,115 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_picture_preset_dropdown_renders_all_enhancing_presets_and_hitboxes() {
+        use crate::config::PicturePreset;
+        use crate::state::PlayOptionsHit;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut st = seed_rich_live_state();
+        st.studio.page = StudioPage::Deck;
+        st.config.picture.preset = PicturePreset::NaturalEnhance;
+
+        // Closed state: visible dropdown button + TogglePictureDropdown hitbox
+        let mut term = Terminal::new(TestBackend::new(140, 42)).unwrap();
+        term.draw(|f| render_studio_modal(f, &mut st)).unwrap();
+        let closed_txt: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(closed_txt.contains("[ Natural Enhance ▾ ]"));
+        assert!(st
+            .live_playback
+            .play_hitboxes
+            .iter()
+            .any(|(_, h)| matches!(h, PlayOptionsHit::TogglePictureDropdown)));
+
+        // Open state: floating overlay lists enhanced presets + SelectPicturePreset & Close hitboxes
+        st.studio.picture_dropdown_open = true;
+        st.studio.picture_dropdown_cursor = 1;
+        term.draw(|f| render_studio_modal(f, &mut st)).unwrap();
+        let open_txt: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(open_txt.contains("Picture Presets"));
+        assert!(open_txt.contains("Natural Enhance"));
+        assert!(open_txt.contains("HDR Pop"));
+        assert!(open_txt.contains("Anime Vivid"));
+        assert!(open_txt.contains("Studio Crisp"));
+        assert!(open_txt.contains("Warm 35mm Film"));
+        assert!(open_txt.contains("Shadow Boost"));
+        // Dropdown is compact and description-free
+        assert!(!open_txt.contains("Expanded perceived dynamic range"));
+        assert!(!open_txt.contains("Rich cel-color vibrancy"));
+        let pop_hit = st
+            .live_playback
+            .play_hitboxes
+            .iter()
+            .rev()
+            .find(|(_, h)| matches!(h, PlayOptionsHit::SubLangDropdownNoop))
+            .map(|(r, _)| *r)
+            .expect("compact dropdown rect");
+        assert!(pop_hit.width <= 26, "dropdown should be compact, got width {}", pop_hit.width);
+        assert!(st
+            .live_playback
+            .play_hitboxes
+            .iter()
+            .any(|(_, h)| matches!(h, PlayOptionsHit::ClosePictureDropdown)));
+        assert!(st
+            .live_playback
+            .play_hitboxes
+            .iter()
+            .any(|(_, h)| matches!(h, PlayOptionsHit::SelectPicturePreset(PicturePreset::HdrPop))));
+    }
+
+    #[test]
+    fn test_content_profile_dropdown_is_compact_and_description_free() {
+        use crate::state::{ContentProfile, PlayOptionsHit};
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut st = seed_rich_live_state();
+        st.studio.page = StudioPage::MasteringGpu;
+        st.studio.active_profile = Some(ContentProfile::GamingFast);
+        st.studio.profile_dropdown_open = true;
+        st.studio.profile_dropdown_cursor = 0;
+
+        let mut term = Terminal::new(TestBackend::new(140, 42)).unwrap();
+        term.draw(|f| render_studio_modal(f, &mut st)).unwrap();
+        let txt: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(txt.contains("Content Profiles"));
+        assert!(txt.contains("Cinema & Movies"));
+        assert!(txt.contains("Tutorials, Code & Text"));
+        assert!(txt.contains("Battery Saver / Quiet"));
+        assert!(!txt.contains("Smooth 24p motion"));
+        assert!(!txt.contains("Fluid 60fps clarity"));
+
+        let pop_hit = st
+            .live_playback
+            .play_hitboxes
+            .iter()
+            .rev()
+            .find(|(_, h)| matches!(h, PlayOptionsHit::SubLangDropdownNoop))
+            .map(|(r, _)| *r)
+            .expect("compact profile dropdown rect");
+        assert!(
+            pop_hit.width <= 30,
+            "profile dropdown should be compact, got width {}",
+            pop_hit.width
+        );
+    }
 }

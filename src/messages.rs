@@ -175,6 +175,11 @@ pub enum AppMessage {
         is_local: bool,
         player_pid: Option<u32>,
     },
+    DirectStreamPlaybackFailed {
+        video: VideoItem,
+        start_pos: Option<f64>,
+        session_id: u64,
+    },
     PipToggleFromPlayer {
         enabled: bool,
         corner_idx: Option<usize>,

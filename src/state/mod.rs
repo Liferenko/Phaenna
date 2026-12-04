@@ -1323,6 +1323,9 @@ pub enum LoginHit {
     CycleProfile,
     SyncProfiles,
     GuestMode,
+    ToggleBrowserDropdown,
+    SelectBrowserRow(usize),
+    TriggerBrowserSignIn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2133,10 +2136,11 @@ pub struct AppState {
     pub update_modal_scroll: u16,
     pub update_modal_tab_hitboxes: [Option<Rect>; 2],
     pub update_modal_close_hitbox: Option<Rect>,
-    /// Active showcase preview slide index (`0..3`) in the Update Modal's Update Info tab.
+    /// Active showcase preview slide index (`0..UPDATE_MODAL_PREVIEW_COUNT`) in the Update Modal's Update Info tab.
     pub update_modal_preview_idx: usize,
-    /// Clickable gallery pager hitboxes: `[Prev, Slide 1, Slide 2, Slide 3, Next]`.
-    pub update_modal_preview_hitboxes: [Option<Rect>; 5],
+    /// Clickable gallery pager hitboxes: `[Prev, Slide 1, Slide 2, Slide 3, Slide 4, Next]`.
+    pub update_modal_preview_hitboxes:
+        [Option<Rect>; crate::ui::update_modal::UPDATE_MODAL_PREVIEW_HITBOX_COUNT],
     pub settings_hitboxes: Vec<(Rect, SettingsHit)>,
     pub settings_dropdown: Option<SettingsDropdownState>,
     pub login_hitboxes: Vec<(Rect, LoginHit)>,
@@ -2210,6 +2214,7 @@ impl AppState {
         let mut music = YtmMusicState::default();
         music.right_drawer_open = config.music.show_right_drawer;
         music.video_mode = config.music.default_video_mode;
+        let active_content_profile = config.active_content_profile;
 
         Self {
             screen: Screen::Home,
@@ -2307,7 +2312,10 @@ impl AppState {
             search_pending_remote: false,
             is_searching_remote: false,
 
-            studio: StudioNavState::default(),
+            studio: StudioNavState {
+                active_profile: active_content_profile,
+                ..StudioNavState::default()
+            },
             play_quality_idx,
             manual_mastering_cursor: 0,
 
@@ -2391,7 +2399,8 @@ impl AppState {
             update_modal_tab_hitboxes: [None, None],
             update_modal_close_hitbox: None,
             update_modal_preview_idx: 0,
-            update_modal_preview_hitboxes: [None; 5],
+            update_modal_preview_hitboxes:
+                [None; crate::ui::update_modal::UPDATE_MODAL_PREVIEW_HITBOX_COUNT],
             settings_hitboxes: Vec::new(),
             settings_dropdown: None,
             login_hitboxes: Vec::new(),
@@ -2675,7 +2684,16 @@ impl AppState {
                 }
             }
             LiveIpcEvent::Sharpness(v) => {
-                if !self.live_playback.picture_bypass {
+                // When fused GLSL mastering shaders fold Picture EQ sharpness into RCAS (`eq_sharp`),
+                // mpv's native `sharpen` property stays at 0 to avoid a redundant unsharp-mask pass.
+                let fused_active = self.config.shader_mode != crate::config::VideoShaderMode::Off
+                    && matches!(
+                        self.config.effective_mastering().glsl_stage,
+                        crate::config::GlslStageMode::Guided444
+                            | crate::config::GlslStageMode::FullMastering
+                    )
+                    && crate::services::platform::detect_player_capabilities().has_shader_opts;
+                if !self.live_playback.picture_bypass && !(fused_active && v == 0) {
                     self.live_playback.sharpness = v;
                 }
             }
@@ -4028,61 +4046,7 @@ impl StudioPage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContentProfile {
-    Cinema24p,
-    Sports60p,
-    Anime2x,
-    CrispCode,
-    GamingFast,
-    PodcastChill,
-    HdrShowcase,
-    CoolBattery,
-}
-
-#[allow(dead_code)]
-impl ContentProfile {
-    pub const ALL: [Self; 8] = [
-        Self::Cinema24p,
-        Self::Sports60p,
-        Self::Anime2x,
-        Self::CrispCode,
-        Self::GamingFast,
-        Self::PodcastChill,
-        Self::HdrShowcase,
-        Self::CoolBattery,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Cinema24p => "Cinema & Movies",
-            Self::Sports60p => "Sports & 60fps Action",
-            Self::Anime2x => "Anime & Cartoons",
-            Self::CrispCode => "Tutorials, Code & Text",
-            Self::GamingFast => "Gaming & Fast Motion",
-            Self::PodcastChill => "Podcasts & Talking",
-            Self::HdrShowcase => "HDR Showcase",
-            Self::CoolBattery => "Battery Saver / Quiet",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        self.label()
-    }
-
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Cinema24p => "Smooth 24p motion, clean anti-banding & subtle film texture",
-            Self::Sports60p => "Fluid 60fps clarity, zero film grain & crisp fast motion",
-            Self::Anime2x => "Sharp line restoration on ≤1080p & clean flat color gradients",
-            Self::CrispCode => "Maximum text & UI sharpness with zero grain or blur",
-            Self::GamingFast => "Sharp detail, low latency & cool GPU headroom",
-            Self::PodcastChill => "Ultra-cool Eco graphics & silent fans for talk videos",
-            Self::HdrShowcase => "Balanced HDR tone-mapping, rich color & smooth shadows",
-            Self::CoolBattery => "Coolest possible playback, lowest RAM & maximum battery",
-        }
-    }
-}
+pub use crate::config::ContentProfile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EventLogFilter {
@@ -4157,6 +4121,8 @@ pub struct StudioNavState {
     pub sub_lang_scroll: usize,
     pub eq_dropdown_open: bool,
     pub eq_dropdown_cursor: usize,
+    pub picture_dropdown_open: bool,
+    pub picture_dropdown_cursor: usize,
     pub profile_dropdown_open: bool,
     pub profile_dropdown_cursor: usize,
     pub active_profile: Option<ContentProfile>,
@@ -4407,6 +4373,8 @@ pub enum PlayOptionsHit {
     PictureDelta(&'static str, i64),
     SetPictureRatio(&'static str),
     SelectPicturePreset(PicturePreset),
+    TogglePictureDropdown,
+    ClosePictureDropdown,
     SaveCustomPicturePreset,
     TogglePictureBypass,
     ResetPicture,

@@ -143,7 +143,7 @@ pub fn render_mastering_page(frame: &mut Frame, area: Rect, state: &mut AppState
     render_tuning_matrix_pane(frame, cols[1], state);
 
     if state.studio.profile_dropdown_open {
-        render_profile_dropdown(frame, area, state);
+        render_profile_dropdown(frame, area, cols[0], state);
     }
 }
 
@@ -254,8 +254,9 @@ fn render_quality_and_mode_pane(frame: &mut Frame, area: Rect, state: &mut AppSt
         .active_profile
         .map(|p| p.label())
         .unwrap_or("Choose a Content Profile");
+    let prof_arrow = if state.studio.profile_dropdown_open { "▴" } else { "▾" };
     let prof_pills = [(
-        format!("[ {prof_label} ▾ ]"),
+        format!("[ {prof_label} {prof_arrow} ]"),
         Style::default()
             .fg(if state.studio.profile_dropdown_open { emerald } else { cyan })
             .add_modifier(Modifier::BOLD),
@@ -560,19 +561,23 @@ fn render_tuning_matrix_pane(frame: &mut Frame, area: Rect, state: &mut AppState
     frame.render_widget(Paragraph::new(insp_lines).wrap(Wrap { trim: false }), rows[2]);
 }
 
-fn render_profile_dropdown(frame: &mut Frame, anchor: Rect, state: &mut AppState) {
+fn render_profile_dropdown(frame: &mut Frame, canvas: Rect, pane: Rect, state: &mut AppState) {
     let theme = *state.base_theme();
     let profiles = ContentProfile::ALL;
-    let pop_w = anchor.width.saturating_sub(12).clamp(48, 72);
-    let pop_h = (profiles.len() as u16 + 2).min(anchor.height.saturating_sub(2)).max(6);
-    let pop_x = anchor.x + anchor.width.saturating_sub(pop_w) / 2;
-    let pop_y = anchor.y + anchor.height.saturating_sub(pop_h) / 2;
+    let pop_w = 30u16.min(pane.width.saturating_sub(2)).max(24);
+    let pop_h = (profiles.len() as u16 + 2)
+        .min(canvas.height.saturating_sub(2))
+        .max(6);
+    let max_x = canvas.x + canvas.width.saturating_sub(pop_w);
+    let max_y = canvas.y + canvas.height.saturating_sub(pop_h);
+    let pop_x = (pane.x + 10).min(max_x);
+    let pop_y = (pane.y + 6).min(max_y);
     let pop_rect = Rect::new(pop_x, pop_y, pop_w, pop_h);
 
     frame.render_widget(Clear, pop_rect);
     let blk = Block::default()
         .title(Span::styled(
-            " Content Profiles ",
+            " ◈ Content Profiles ",
             Style::default()
                 .fg(Color::Rgb(56, 189, 248))
                 .add_modifier(Modifier::BOLD),
@@ -587,7 +592,7 @@ fn render_profile_dropdown(frame: &mut Frame, anchor: Rect, state: &mut AppState
     state
         .live_playback
         .play_hitboxes
-        .push((anchor, PlayOptionsHit::CloseProfileDropdown));
+        .push((canvas, PlayOptionsHit::CloseProfileDropdown));
     state
         .live_playback
         .play_hitboxes
@@ -600,7 +605,6 @@ fn render_profile_dropdown(frame: &mut Frame, anchor: Rect, state: &mut AppState
     } else {
         0
     };
-    let desc_w = (inner.width as usize).saturating_sub(27).max(12);
     let mut lines = Vec::new();
     for (vis_idx, (i, prof)) in profiles
         .iter()
@@ -636,11 +640,7 @@ fn render_profile_dropdown(frame: &mut Frame, anchor: Rect, state: &mut AppState
         ));
         lines.push(Line::from(vec![
             Span::styled(marker, style),
-            Span::styled(format!("{:<22} ", prof.label()), style),
-            Span::styled(
-                crate::ui::bidi::truncate_to_width(prof.description(), desc_w),
-                Style::default().fg(theme.text_dim),
-            ),
+            Span::styled(prof.label(), style),
         ]));
     }
     frame.render_widget(Paragraph::new(lines), inner);

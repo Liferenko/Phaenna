@@ -451,14 +451,28 @@ fn selected_browser_entry(state: &AppState) -> &'static BrowserCatalogEntry {
     &catalog[idx]
 }
 
-fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
-    let theme = state.base_theme();
-    let ui = &state.login_ui;
+fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let theme = *state.base_theme();
     let catalog = cached_browser_catalog();
     let selected = selected_browser_entry(state);
     let is_custom = selected.engine == BrowserSignInEngine::CustomBinary;
+    let dropdown_open = state.login_ui.browser_dropdown_open;
+    let dropdown_cursor = state.login_ui.browser_dropdown_cursor;
+    let selected_idx = state.login_ui.browser_selected_idx;
+    let custom_focused = state.login_ui.custom_browser_focused;
+    let custom_input = state.login_ui.custom_browser_input.clone();
 
-    let constraints = if ui.browser_dropdown_open {
+    let installed_count = catalog
+        .iter()
+        .filter(|e| {
+            !matches!(
+                e.engine,
+                BrowserSignInEngine::AutoDetect | BrowserSignInEngine::CustomBinary
+            ) && e.detected_path.is_some()
+        })
+        .count();
+
+    let constraints = if dropdown_open {
         vec![
             Constraint::Length(3), // Selector header
             Constraint::Min(7),    // Scrollable dropdown menu
@@ -482,7 +496,7 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         .split(area);
 
     // --- 1. Browser Selector Dropdown Bar ---
-    let arrow = if ui.browser_dropdown_open { "▴" } else { "▾" };
+    let arrow = if dropdown_open { "▴" } else { "▾" };
     let (status_dot, status_text, status_col) = match selected.engine {
         BrowserSignInEngine::AutoDetect => {
             if selected.detected_path.is_some() {
@@ -501,17 +515,20 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         }
     };
 
-    let selector_title = if ui.browser_dropdown_open {
+    let selector_title = if dropdown_open {
         format!(
-            " SELECT BROWSER ({}/{}) — [↑/↓] Browse · [Enter] Choose · [Esc] Close ",
-            ui.browser_dropdown_cursor + 1,
+            " BROWSER MENU ({}/{}) — Click or [↑/↓] Browse · [Enter] Choose · [Esc] Close ",
+            dropdown_cursor + 1,
             catalog.len()
         )
     } else {
-        " BROWSER — Press [Space] or [b] to Open Dropdown · [↑/↓] Quick Pick ".to_string()
+        format!(
+            " BROWSER DROPDOWN ({installed_count} detected · {} total) — Click or [Space]/[b] to Open ",
+            catalog.len()
+        )
     };
 
-    let selector_border = if ui.browser_dropdown_open {
+    let selector_border = if dropdown_open {
         theme.primary
     } else {
         theme.secondary
@@ -534,6 +551,21 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         _ => Color::Green,
     };
 
+    let dropdown_btn_label = if dropdown_open {
+        "[ ▴ Close Menu ]".to_string()
+    } else {
+        format!("[ ▾ Select Browser ({}) ]", catalog.len())
+    };
+    let left_text = format!(
+        " {arrow} {}  {status_dot} {status_text}  [{}]",
+        selected.name,
+        selected.engine.badge()
+    );
+    let inner_sel_w = vchunks[0].width.saturating_sub(2) as usize;
+    let pad_len = inner_sel_w
+        .saturating_sub(left_text.chars().count() + dropdown_btn_label.chars().count() + 1)
+        .max(2);
+
     let selector_line = Line::from(vec![
         Span::styled(
             format!(" {arrow} {} ", selected.name),
@@ -549,25 +581,29 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
             format!(" [{}]", selected.engine.badge()),
             Style::default().fg(badge_col).add_modifier(Modifier::BOLD),
         ),
+        Span::raw(" ".repeat(pad_len)),
+        Span::styled(
+            dropdown_btn_label,
+            Style::default()
+                .fg(if dropdown_open {
+                    theme.primary
+                } else {
+                    Color::Rgb(56, 189, 248)
+                })
+                .add_modifier(Modifier::BOLD),
+        ),
     ]);
     frame.render_widget(Paragraph::new(selector_line).block(selector_blk), vchunks[0]);
+    state
+        .login_hitboxes
+        .push((vchunks[0], LoginHit::ToggleBrowserDropdown));
 
     // --- 2A. Open Dropdown List ---
-    if ui.browser_dropdown_open {
-        let installed_count = catalog
-            .iter()
-            .filter(|e| {
-                !matches!(
-                    e.engine,
-                    BrowserSignInEngine::AutoDetect | BrowserSignInEngine::CustomBinary
-                ) && e.detected_path.is_some()
-            })
-            .count();
-
+    if dropdown_open {
         let list_blk = Block::default()
             .title(Span::styled(
                 format!(
-                    " ALL BROWSERS ({} detected on this machine · {} total) ",
+                    " ALL BROWSERS ({} detected on this machine · {} total · Click or [Enter]) ",
                     installed_count,
                     catalog.len()
                 ),
@@ -583,7 +619,7 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         let inner_h = list_inner.height as usize;
         let compact_list = list_inner.width < 70;
         let visible_rows = inner_h.saturating_sub(0).max(1);
-        let cursor = ui.browser_dropdown_cursor.min(catalog.len().saturating_sub(1));
+        let cursor = dropdown_cursor.min(catalog.len().saturating_sub(1));
 
         // Reserve 1 line if we show a scroll footer when list overflows
         let needs_scroll = catalog.len() > visible_rows;
@@ -604,7 +640,14 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         for (idx, entry) in catalog[start..end].iter().enumerate() {
             let abs_idx = start + idx;
             let is_cur = abs_idx == cursor;
-            let is_picked = abs_idx == ui.browser_selected_idx;
+            let is_picked = abs_idx == selected_idx;
+            let row_y = list_inner.y + idx as u16;
+            if row_y < list_inner.y + list_inner.height {
+                state.login_hitboxes.push((
+                    Rect::new(list_inner.x, row_y, list_inner.width, 1),
+                    LoginHit::SelectBrowserRow(abs_idx),
+                ));
+            }
 
             let prefix = if is_cur { "▶ " } else { "  " };
             let (dot, dot_col) = match entry.engine {
@@ -710,7 +753,7 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
 
     // --- 2B. Optional Custom Binary Input Row ---
     let details_rect = if is_custom {
-        let (c_title, c_border) = if ui.custom_browser_focused {
+        let (c_title, c_border) = if custom_focused {
             (
                 " CUSTOM BROWSER BINARY / PATH (TYPING · [Enter] Launch · [Esc] Done) ",
                 theme.primary,
@@ -730,22 +773,22 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(c_border));
 
-        let c_line = if ui.custom_browser_input.is_empty() && !ui.custom_browser_focused {
+        let c_line = if custom_input.is_empty() && !custom_focused {
             Line::from(Span::styled(
                 "  e.g. helium-browser  or  /Applications/MyBrowser.app/Contents/MacOS/MyBrowser",
                 Style::default().fg(theme.text_dim),
             ))
-        } else if ui.custom_browser_focused {
+        } else if custom_focused {
             Line::from(vec![
                 Span::styled(
-                    format!("  {}", ui.custom_browser_input),
+                    format!("  {custom_input}"),
                     Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled("▌", Style::default().fg(theme.primary)),
             ])
         } else {
             Line::from(Span::styled(
-                format!("  {}", ui.custom_browser_input),
+                format!("  {custom_input}"),
                 Style::default().fg(theme.text),
             ))
         };
@@ -764,9 +807,7 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
                     selected.name
                 )
             } else {
-                format!(
-                    "  ▶ Press [Enter] to open YouTube in your default browser and go to Tab [3] Cookie Import"
-                )
+                "  ▶ Press [Enter] to open YouTube in your default browser and go to Tab [3] Cookie Import".to_string()
             };
             (
                 format!(" {} — EASY COOKIE-IMPORT WORKFLOW ", selected.name.to_uppercase()),
@@ -916,12 +957,21 @@ fn render_browser_popup_tab(frame: &mut Frame, area: Rect, state: &AppState) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(card_border));
 
+    let card_inner = card.inner(details_rect);
+    let cta_idx = lines.len().saturating_sub(1);
     frame.render_widget(
         Paragraph::new(lines)
             .block(card)
             .wrap(Wrap { trim: false }),
         details_rect,
     );
+    if !is_custom && card_inner.height > 0 {
+        let cta_y = (card_inner.y + cta_idx as u16).min(card_inner.y + card_inner.height - 1);
+        state.login_hitboxes.push((
+            Rect::new(card_inner.x, cta_y, card_inner.width, 1),
+            LoginHit::TriggerBrowserSignIn,
+        ));
+    }
 }
 
 fn render_cookie_import_tab(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -1420,12 +1470,26 @@ mod tests {
         state.login_ui.tab = LoginTab::BrowserPopup;
         let popup_closed = render_to_string(&mut state, 110, 34);
         assert!(popup_closed.contains("Auto-Detect"));
-        assert!(popup_closed.contains("Open Dropdown"));
+        assert!(popup_closed.contains("Select Browser"));
+        assert!(popup_closed.contains("BROWSER DROPDOWN"));
+        assert!(state
+            .login_hitboxes
+            .iter()
+            .any(|(_, h)| matches!(h, LoginHit::ToggleBrowserDropdown)));
+        assert!(state
+            .login_hitboxes
+            .iter()
+            .any(|(_, h)| matches!(h, LoginHit::TriggerBrowserSignIn)));
 
         state.login_ui.browser_dropdown_open = true;
         let popup_open = render_to_string(&mut state, 110, 34);
-        assert!(popup_open.contains("SELECT BROWSER"));
+        assert!(popup_open.contains("BROWSER MENU"));
+        assert!(popup_open.contains("Close Menu"));
         assert!(popup_open.contains("ALL BROWSERS"));
+        assert!(state
+            .login_hitboxes
+            .iter()
+            .any(|(_, h)| matches!(h, LoginHit::SelectBrowserRow(_))));
         state.login_ui.browser_dropdown_open = false;
 
         // 3. Awaiting Browser Popup watcher

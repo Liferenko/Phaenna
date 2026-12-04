@@ -9,10 +9,10 @@ use crate::ui::studio::widgets::{
     render_tone_curve_lines, section_block, sparkline_string, truncate_words,
 };
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
     Frame,
 };
 
@@ -37,6 +37,9 @@ pub fn render_deck_page(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
     render_transport_session_pane(frame, cols[0], state);
     render_picture_eq_pane(frame, cols[1], state);
+    if state.studio.picture_dropdown_open {
+        render_picture_preset_dropdown(frame, area, cols[1], state);
+    }
 }
 
 fn sleep_countdown_label(state: &AppState) -> Option<String> {
@@ -948,9 +951,8 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let show_geometry = h >= 17;
 
     let mut constraints = vec![
-        Constraint::Length(1), // 0: Preset header + description
-        Constraint::Length(1), // 1: Preset pills Row 1
-        Constraint::Length(1), // 2: Preset pills Row 2 + Bypass
+        Constraint::Length(1), // 0: Preset dropdown button + Bypass toggle
+        Constraint::Length(1), // 1: Active preset description
     ];
     if show_dividers {
         constraints.push(Constraint::Length(1)); // Divider
@@ -1000,91 +1002,61 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
     let hits = &mut state.live_playback.play_hitboxes;
 
-    // 1. Preset Header + Description
+    // 1. Preset Dropdown Button + Bypass Pill
     let p_hdr_r = next_rect();
-    let p_title = format!(" Presets [g]: {}", active_preset.label());
-    let p_desc_budget = w.saturating_sub(p_title.len() + 3);
-    let p_desc = truncate_words(active_preset.description(), p_desc_budget);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                p_title,
+    let dd_open = state.studio.picture_dropdown_open;
+    let arrow = if dd_open { "▴" } else { "▾" };
+    let preset_pills: Vec<(String, Style, PlayOptionsHit)> = vec![
+        (
+            format!("[ {} {arrow} ]", active_preset.label()),
+            Style::default()
+                .fg(if dd_open || active_preset != PicturePreset::Neutral {
+                    Color::Rgb(56, 189, 248)
+                } else {
+                    theme.primary
+                })
+                .add_modifier(Modifier::BOLD),
+            PlayOptionsHit::TogglePictureDropdown,
+        ),
+        (
+            if bypass {
+                "[b Bypass:ON]".to_string()
+            } else {
+                "[b Bypass:OFF]".to_string()
+            },
+            if bypass {
                 Style::default()
-                    .fg(theme.secondary)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" · {p_desc}"), Style::default().fg(theme.text_dim)),
-        ])),
+                    .fg(Color::Rgb(251, 191, 36))
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.accent)
+            },
+            PlayOptionsHit::TogglePictureBypass,
+        ),
+    ];
+    render_inline_pills(
+        frame,
         p_hdr_r,
+        Some((
+            " Preset [g]: ",
+            Style::default()
+                .fg(theme.secondary)
+                .add_modifier(Modifier::BOLD),
+        )),
+        &preset_pills,
+        hits,
     );
 
-    // Preset Pills Row 1: Neutral, Cinema, OLED, Daylight
-    let p_r1 = next_rect();
-    let row1_presets = [
-        PicturePreset::Neutral,
-        PicturePreset::Cinema,
-        PicturePreset::OledPunch,
-        PicturePreset::Daylight,
-    ];
-    let r1_pills: Vec<(String, Style, PlayOptionsHit)> = row1_presets
-        .into_iter()
-        .map(|p| {
-            let act = active_preset == p;
-            (
-                format!("[{}]", p.short_label()),
-                if act {
-                    Style::default()
-                        .fg(theme.primary)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.text)
-                },
-                PlayOptionsHit::SelectPicturePreset(p),
-            )
-        })
-        .collect();
-    render_inline_pills(frame, p_r1, Some((" ", Style::default())), &r1_pills, hits);
-
-    // Preset Pills Row 2: Night, Noir, Custom + Bypass
-    let p_r2 = next_rect();
-    let row2_presets = [
-        PicturePreset::NightWarm,
-        PicturePreset::NoirBw,
-        PicturePreset::Custom,
-    ];
-    let mut r2_pills: Vec<(String, Style, PlayOptionsHit)> = row2_presets
-        .into_iter()
-        .map(|p| {
-            let act = active_preset == p;
-            (
-                format!("[{}]", p.short_label()),
-                if act {
-                    Style::default()
-                        .fg(theme.primary)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.text)
-                },
-                PlayOptionsHit::SelectPicturePreset(p),
-            )
-        })
-        .collect();
-    r2_pills.push((
-        if bypass {
-            "[b Bypass:ON]".to_string()
-        } else {
-            "[b Bypass:OFF]".to_string()
-        },
-        if bypass {
-            Style::default()
-                .fg(Color::Rgb(251, 191, 36))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.accent)
-        },
-        PlayOptionsHit::TogglePictureBypass,
-    ));
-    render_inline_pills(frame, p_r2, Some((" ", Style::default())), &r2_pills, hits);
+    // Active Preset Description Row
+    let p_desc_r = next_rect();
+    let p_desc = truncate_words(active_preset.description(), w.saturating_sub(2));
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!(" {p_desc}"),
+            Style::default().fg(theme.text_dim),
+        ))),
+        p_desc_r,
+    );
 
     if show_dividers {
         render_divider_row(frame, next_rect(), &theme);
@@ -1337,4 +1309,98 @@ fn render_picture_eq_pane(frame: &mut Frame, area: Rect, state: &mut AppState) {
     render_inline_pills(frame, foot_r, Some((" ", Style::default())), &foot_pills, hits);
 
     push_pane_hit(hits, area, 1);
+}
+
+pub(crate) fn render_picture_preset_dropdown(
+    frame: &mut Frame,
+    canvas: Rect,
+    pane: Rect,
+    state: &mut AppState,
+) {
+    let theme = *state.base_theme();
+    let presets = PicturePreset::ALL;
+    let pop_w = 26u16.min(pane.width.saturating_sub(2)).max(22);
+    let pop_h = (presets.len() as u16 + 2)
+        .min(canvas.height.saturating_sub(2))
+        .max(6);
+    let max_x = canvas.x + canvas.width.saturating_sub(pop_w);
+    let max_y = canvas.y + canvas.height.saturating_sub(pop_h);
+    let pop_x = (pane.x + 12).min(max_x);
+    let pop_y = (pane.y + 2).min(max_y);
+    let pop_rect = Rect::new(pop_x, pop_y, pop_w, pop_h);
+
+    frame.render_widget(Clear, pop_rect);
+    let blk = Block::default()
+        .title(Span::styled(
+            " ◈ Picture Presets ",
+            Style::default()
+                .fg(Color::Rgb(56, 189, 248))
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Rgb(56, 189, 248)));
+    let inner = blk.inner(pop_rect);
+    frame.render_widget(blk, pop_rect);
+
+    // Clicking outside closes the dropdown; clicking inside absorbs non-row clicks
+    state
+        .live_playback
+        .play_hitboxes
+        .push((canvas, PlayOptionsHit::ClosePictureDropdown));
+    state
+        .live_playback
+        .play_hitboxes
+        .push((pop_rect, PlayOptionsHit::SubLangDropdownNoop));
+
+    let visible = inner.height as usize;
+    let cur = state
+        .studio
+        .picture_dropdown_cursor
+        .min(presets.len().saturating_sub(1));
+    let scroll = if cur >= visible && visible > 0 {
+        cur + 1 - visible
+    } else {
+        0
+    };
+    let mut lines = Vec::new();
+    for (vis_idx, (i, preset)) in presets
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+        .enumerate()
+    {
+        let selected = i == cur;
+        let active = *preset == state.config.picture.preset;
+        let marker = if selected {
+            " ▸ "
+        } else if active {
+            " ● "
+        } else {
+            "   "
+        };
+        let name_style = if selected {
+            Style::default()
+                .fg(Color::Rgb(52, 211, 153))
+                .add_modifier(Modifier::BOLD)
+        } else if active {
+            Style::default()
+                .fg(Color::Rgb(56, 189, 248))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.text)
+        };
+        let row_y = inner.y + vis_idx as u16;
+        state.live_playback.play_hitboxes.push((
+            Rect::new(inner.x, row_y, inner.width, 1),
+            PlayOptionsHit::SelectPicturePreset(*preset),
+        ));
+        lines.push(Line::from(vec![
+            Span::styled(marker, name_style),
+            Span::styled(preset.label(), name_style),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
 }

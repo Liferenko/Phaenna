@@ -709,7 +709,24 @@ pub fn parse_stream_ladder_from_ytdlp_json(
             .get("protocol")
             .and_then(Value::as_str)
             .unwrap_or("https");
-        if !matches!(proto, "https" | "http" | "m3u8_native" | "m3u8") {
+        // Only use clean direct HTTP/HTTPS streams for `--ytdl=no` direct_stream launches.
+        // HLS/m3u8 and SABR manifests often require cookies/headers or fail FFmpeg probing
+        // with exit code 2 ("Failed to recognize file format."), so let mpv's ytdl_hook handle them.
+        if !matches!(proto, "https" | "http") {
+            continue;
+        }
+        if url.contains("/manifest/") {
+            continue;
+        }
+        let note_check = fmt
+            .get("format_note")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if note_check.contains("sabr")
+            || note_check.contains("storyboard")
+            || note_check.contains("mhtml")
+        {
             continue;
         }
 

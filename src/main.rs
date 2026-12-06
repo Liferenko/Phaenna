@@ -438,41 +438,16 @@ async fn main() -> anyhow::Result<()> {
 
     // ── Main Event Loop ───────────────────────────────────────────────────────
     let mut needs_redraw = true;
-    let mut last_suggest_gen: u64 = 0;
     loop {
         if SIGNAL_EXIT_REQUESTED.load(Ordering::Relaxed) {
             break;
         }
-        // Handle 120ms autocomplete suggestions & 350ms InnerTube remote search
+        // Debounced search: run local+remote update once after typing pauses.
         if state.search_pending_remote {
             if let Some(ts) = state.search_last_typed {
-                let q = state.search_query.trim().to_string();
-                if !q.is_empty()
-                    && ts.elapsed() >= Duration::from_millis(120)
-                    && last_suggest_gen != state.search_generation
-                {
-                    last_suggest_gen = state.search_generation;
-                    spawn_search_suggestions(&client, q.clone(), state.search_generation, &tx);
-                }
                 if ts.elapsed() >= Duration::from_millis(350) {
-                    state.search_pending_remote = false;
-                    if !q.is_empty()
-                        && matches!(state.search_scope, SearchScope::All | SearchScope::LiveYt)
-                    {
-                        state.push_search_history(&q);
-                        state.search_last_executed_query = q.clone();
-                        spawn_remote_search(
-                            &client,
-                            state.auth_vault.active_account().cloned(),
-                            &state.config,
-                            q,
-                            state.search_params_token(),
-                            state.search_generation,
-                            &tx,
-                        );
-                        state.is_searching_remote = true;
-                        needs_redraw = true;
-                    }
+                    trigger_search_update(&mut state, &pool, &tx, &client, true).await;
+                    needs_redraw = true;
                 }
             }
         }
@@ -10587,15 +10562,11 @@ async fn trigger_search_update(
     client: &reqwest::Client,
     remote_now: bool,
 ) {
-    state.search_generation += 1;
-    state.search_continuation = None;
-    state.search_local_results = search_cached_videos(pool, &state.search_query)
-        .await
-        .unwrap_or_default();
-    state.search_cursor = 0;
-
     let q = state.search_query.trim().to_string();
     if q.is_empty() {
+        state.search_generation += 1;
+        state.search_continuation = None;
+        state.search_local_results = get_all_cached_videos(pool, 30).await.unwrap_or_default();
         state.search_results.clear();
         state.search_shorts.clear();
         state.search_channels.clear();
@@ -10606,32 +10577,42 @@ async fn trigger_search_update(
         state.search_suggestions.clear();
         state.search_pending_remote = false;
         state.is_searching_remote = false;
+        state.search_cursor = 0;
         state.kitty_flush_needed = true;
         return;
     }
 
-    if remote_now {
-        state.search_pending_remote = false;
-        state.search_last_executed_query = q.clone();
-        spawn_search_suggestions(client, q.clone(), state.search_generation, tx);
-        if matches!(state.search_scope, SearchScope::All | SearchScope::LiveYt) {
-            state.push_search_history(&q);
-            state.is_searching_remote = true;
-            spawn_remote_search(
-                client,
-                state.auth_vault.active_account().cloned(),
-                &state.config,
-                q,
-                state.search_params_token(),
-                state.search_generation,
-                tx,
-            );
-        } else {
-            state.is_searching_remote = false;
-        }
-    } else {
+    if !remote_now {
+        // Query changed by typing: debounce expensive local/remote work.
         state.search_last_typed = Some(Instant::now());
         state.search_pending_remote = true;
+        state.kitty_flush_needed = true;
+        return;
+    }
+
+    state.search_generation += 1;
+    state.search_continuation = None;
+    state.search_local_results = search_cached_videos(pool, &state.search_query)
+        .await
+        .unwrap_or_default();
+    state.search_cursor = 0;
+    state.search_pending_remote = false;
+    state.search_last_executed_query = q.clone();
+    spawn_search_suggestions(client, q.clone(), state.search_generation, tx);
+    if matches!(state.search_scope, SearchScope::All | SearchScope::LiveYt) {
+        state.push_search_history(&q);
+        state.is_searching_remote = true;
+        spawn_remote_search(
+            client,
+            state.auth_vault.active_account().cloned(),
+            &state.config,
+            q,
+            state.search_params_token(),
+            state.search_generation,
+            tx,
+        );
+    } else {
+        state.is_searching_remote = false;
     }
 }
 
